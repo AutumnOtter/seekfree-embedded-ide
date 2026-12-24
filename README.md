@@ -1,4 +1,7 @@
-# Seekfree Embedded IDE
+# Seekfree Embedded IDE（体验版）
+
+> [!NOTE]
+> 当前版本为 **体验版（Preview）**，仍在持续迭代完善中。使用过程中遇到编译/下载报错、新版本逐飞库兼容问题或任何功能建议，欢迎通过文末渠道反馈！
 
 面向逐飞开源库打造的**极简、免系统环境变量** VS Code 嵌入式开发插件，让你彻底摆脱商业 IDE 许可证限制，在 VS Code 内完成一键编译、安全烧录与单步调试。
 
@@ -166,6 +169,15 @@ seekfree-ide-ext/
 - [ ] AURIX `TC377` 实机验证与适配
 - [ ] CYT2BL3（Cortex-M4）平台适配
 - [ ] 集成轻量串口监视器
+
+## 问题与意见反馈
+
+当前插件处于 **体验版** 阶段，非常欢迎大家提交 Bug 报告或功能建议：
+
+- **QQ 联系 / 意见反馈**：`3187658152`（加好友可备注「逐飞插件」）
+- **GitHub Issues**：[提交 Issue](https://github.com/AutumnOtter/seekfree-embedded-ide/issues)
+
+反馈问题时如果能顺手附上 **芯片型号（CYT4BB7 / TC264）**、**例程名称** 以及底部 `Seekfree` 输出面板的报错日志，会更方便快速定位修复。
 
 ## License
 
