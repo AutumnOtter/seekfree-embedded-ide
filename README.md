@@ -36,6 +36,34 @@
 
 ---
 
+## 给 AI 助手的一键安装与配置提示词
+
+如果你正在使用 **Antigravity / Codex / Claude Code / Cursor** 等 AI 编程助手，可以直接复制下面这段提示词发给它，让它帮你全自动下载、安装插件并配好本地工具链：
+
+````markdown
+请帮我下载、安装并配置 VS Code 插件 `Seekfree Embedded IDE`（仓库地址：https://github.com/AutumnOtter/seekfree-embedded-ide.git），请严格按以下步骤执行，全程**不要修改 Windows 系统环境变量 PATH**，也不要修改我的逐飞官方例程源码：
+
+1. **拉取并安装插件**
+   - 将仓库克隆到一个干净的便携目录（例如 `D:\Seekfree_Tools\seekfree-embedded-ide`，或询问我希望存放的路径）。
+   - 在仓库根目录执行 `node scripts/package-vsix.cjs` 打包生成 `.vsix`（零 npm 依赖，只需本机有 Node.js），再执行 `code --install-extension seekfree-cyt4bb7-ide-*.vsix --force` 安装到 VS Code，并用 `code --list-extensions --show-versions` 确认安装成功。
+
+2. **配置对应芯片的工具链（免系统环境变量）**
+   - **如果我要开发 CYT4BB7**：
+     - 帮我检查本机是否已有包含 `ArmTools/gcc`（ARM GNU Toolchain 13.3）、`ArmTools/openocd`（OpenOCD 0.12.0）、`Seekfree_GCC`（`config.json`、`cm7.ld`、`cm0_boot.hex`）与 `P7_backup/boot_before.bin` 的便携工具目录。
+     - 如果还没有，请指导我下载/准备好上述目录；准备好后，将绝对路径写入 VS Code 用户设置 `settings.json` 的 `"seekfree.toolchainRoot"` 字段（不要写系统环境变量）。
+   - **如果我要开发 AURIX TC264**：
+     - 检查本机是否已安装英飞凌 `AURIX Development Studio`（默认位于 `C:\Infineon\AURIX-Studio-*`，需包含内置开源 `tools/Compilers/tricore-gcc*` 与 `tools/AurixFlasherSoftwareTool*\AURIXFlasher.exe`）。
+     - 如果安装在自定义盘符，将该目录写入 VS Code 用户设置的 `"seekfree.aurixStudioRoot"`。
+
+3. **可选：开启 F5 单步调试**
+   - 检查 VS Code 是否已安装 `marus25.cortex-debug`，未安装时提醒我一键安装。
+
+4. **验证可用性**
+   - 让我指定一个本地逐飞 CYT4BB7 或 TC264 例程目录，试编译一次确认能成功生成 `.hex` 且无报错；完成后提醒我在 VS Code 中执行 `Ctrl+Shift+P` → `Reload Window`，即可用底部状态栏按钮或 `F7`（编译）/ `F8`（下载）开始开发。
+````
+
+---
+
 ## 支持芯片与工具链一览
 
 | 芯片平台 | 识别标志 | 编译器 | 烧录工具 | 调试支持 |
