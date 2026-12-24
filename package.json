@@ -1,0 +1,202 @@
+{
+  "name": "seekfree-cyt4bb7-ide",
+  "displayName": "Seekfree Embedded IDE (CYT4BB7 / TC264)",
+  "description": "极简版逐飞多芯片（CYT4BB7 单/双核、AURIX TC264）编译、安全下载与 F5 调试插件：实时百分比进度条、免环境变量便携工具链。",
+  "version": "0.3.4",
+  "publisher": "seekfree-local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "seekfree",
+    "cyt4bb7",
+    "arm-gcc",
+    "openocd",
+    "embedded"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./src/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "seekfree.build",
+        "title": "编译 (CYT4BB7 CM7_0)",
+        "category": "Seekfree",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "seekfree.rebuild",
+        "title": "清理并全量重编 (CYT4BB7 CM7_0)",
+        "category": "Seekfree",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "seekfree.flash",
+        "title": "下载到开发板 (编译并烧录)",
+        "category": "Seekfree",
+        "icon": "$(zap)"
+      },
+      {
+        "command": "seekfree.check",
+        "title": "检测下载器与芯片连接",
+        "category": "Seekfree",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "seekfree.selectProject",
+        "title": "切换当前例程",
+        "category": "Seekfree",
+        "icon": "$(chip)"
+      },
+      {
+        "command": "seekfree.selectCore",
+        "title": "切换目标核 (CM7_0 / CM7_1 / 双核)",
+        "category": "Seekfree",
+        "icon": "$(circuit-board)"
+      },
+      {
+        "command": "seekfree.selectToolchain",
+        "title": "选择/迁移便携工具目录",
+        "category": "Seekfree",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "seekfree.showOutput",
+        "title": "查看编译与下载日志",
+        "category": "Seekfree",
+        "icon": "$(output)"
+      },
+      {
+        "command": "seekfree.setupDebug",
+        "title": "生成单步调试配置 (F5 / Cortex-Debug)",
+        "category": "Seekfree",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "seekfree.installCm0BootAndFlash",
+        "title": "写入 cm0_boot 引导并下载 (启动 CM7_0)",
+        "category": "Seekfree",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "seekfree.restoreAndFlash",
+        "title": "恢复原始引导并下载 (高级)",
+        "category": "Seekfree",
+        "icon": "$(warning)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "seekfree.build",
+          "when": "seekfree.hasProject && (resourceExtname == '.c' || resourceExtname == '.h' || resourceExtname == '.s' || resourceExtname == '.S' || resourceExtname == '.ld')",
+          "group": "navigation@1"
+        },
+        {
+          "command": "seekfree.flash",
+          "when": "seekfree.hasProject && (resourceExtname == '.c' || resourceExtname == '.h' || resourceExtname == '.s' || resourceExtname == '.S' || resourceExtname == '.ld')",
+          "group": "navigation@2"
+        },
+        {
+          "command": "seekfree.setupDebug",
+          "when": "seekfree.hasProject && (resourceExtname == '.c' || resourceExtname == '.h' || resourceExtname == '.s' || resourceExtname == '.S' || resourceExtname == '.ld')",
+          "group": "navigation@3"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "seekfree.build",
+        "key": "f7",
+        "when": "seekfree.hasProject"
+      },
+      {
+        "command": "seekfree.flash",
+        "key": "f8",
+        "when": "seekfree.hasProject"
+      }
+    ],
+    "configuration": {
+      "title": "Seekfree CYT4BB7 IDE",
+      "properties": {
+        "seekfree.toolchainRoot": {
+          "type": "string",
+          "default": "",
+          "description": "CYT4BB7 便携工具根目录路径（需包含 ArmTools 与 Seekfree_GCC，支持绝对路径或相对工作区路径）。留空时自动探测，完全不依赖系统环境变量。"
+        },
+        "seekfree.aurixStudioRoot": {
+          "type": "string",
+          "default": "",
+          "description": "可选：AURIX Development Studio 安装目录（用于 TC264 的开源 TriCore GCC 11 与 AURIXFlasher）。留空时自动探测 C:\\Infineon\\AURIX-Studio-*。"
+        },
+        "seekfree.dapSerial": {
+          "type": "string",
+          "default": "",
+          "description": "可选：锁定指定的逐飞 CMSIS-DAP 序列号（例如 SF-XXXXXXXXXXXXX）。留空时自动匹配已连接的 CMSIS-DAP 下载器。"
+        },
+        "seekfree.buildConcurrency": {
+          "type": "number",
+          "default": 6,
+          "minimum": 1,
+          "maximum": 16,
+          "description": "ARM GCC 并行编译任务数。"
+        },
+        "seekfree.autoOpenOutput": {
+          "type": "boolean",
+          "default": true,
+          "description": "开始编译、下载或检测时自动展开底部 Seekfree 输出日志面板（不抢占代码编辑器焦点），方便实时查看进度与 Flash/RAM 占用条。"
+        },
+        "seekfree.autoOpenOutputOnError": {
+          "type": "boolean",
+          "default": true,
+          "description": "编译或下载失败时自动打开输出日志面板。"
+        },
+        "seekfree.swdSpeedKHz": {
+          "type": "number",
+          "default": 2000,
+          "minimum": 100,
+          "maximum": 4000,
+          "description": "OpenOCD SWD 通信速率（kHz）。默认 2000 kHz 可大幅加快下载速度；如排线较长不稳定可降回 500。"
+        },
+        "seekfree.backupBeforeFlash": {
+          "type": "boolean",
+          "default": false,
+          "description": "普通下载前是否每次全量 dump 备份原 M0+/M7 Flash（关闭可省约 4 秒；改写 M0+ 引导的高级模式始终强制备份）。"
+        },
+        "seekfree.autoSyncCppProperties": {
+          "type": "boolean",
+          "default": true,
+          "description": "编译时自动在 .vscode/c_cpp_properties.json 中同步 compile_commands.json 路径，提升代码跳转与补全体验。"
+        },
+        "seekfree.sourceDiscovery": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "config"
+          ],
+          "default": "auto",
+          "description": "源文件发现模式：auto 自动递归扫描 libraries/zf_* 与 user/code 子目录（适配新版逐飞库与自定义子文件夹）；config 严格使用 Seekfree_GCC/config.json 固定列表。"
+        },
+        "seekfree.targetCore": {
+          "type": "string",
+          "enum": [
+            "cm7_0",
+            "cm7_1",
+            "dual"
+          ],
+          "default": "cm7_0",
+          "description": "CYT4BB7 编译与下载目标核：cm7_0（默认主核 0x10080000）、cm7_1（副核 0x10280000）或 dual（双核联合编译与下载）。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "package": "node scripts/package-vsix.cjs"
+  }
+}
