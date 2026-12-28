@@ -174,7 +174,7 @@ seekfree-ide-ext/
 
 当前插件处于 **体验版** 阶段，非常欢迎大家提交 Bug 报告或功能建议：
 
-- **QQ 联系 / 意见反馈**：`3187658152`（加好友可备注「逐飞插件」）
+- **联系与反馈**：[a3187657152@gmail.com](mailto:a3187657152@gmail.com)
 - **GitHub Issues**：[提交 Issue](https://github.com/AutumnOtter/seekfree-embedded-ide/issues)
 
 反馈问题时如果能顺手附上 **芯片型号（CYT4BB7 / TC264）**、**例程名称** 以及底部 `Seekfree` 输出面板的报错日志，会更方便快速定位修复。
