@@ -13,6 +13,43 @@ const { detectAurixCpu } = require('../src/aurix');
 const exec = (name, ...args) => vscode.commands.executeCommand('seekfree.' + name, ...args);
 const parts = (result) => result.core === 'dual' ? [result.cm7_0, result.cm7_1] : [result];
 
+function checkDashboard(root, family, chip, result) {
+  const { dashboardRows } = require('../src/dashboard');
+  const current = {
+    root, family, chip, tool: { root }, cfg: { targetCore: 'dual' },
+    projects: () => vscode.workspace.workspaceFolders.map((folder) => folder.uri.fsPath),
+    chipName: () => chip,
+  };
+  const core = family === 'aurix' ? '' : family === 'cyt2bl3' ? 'cm4' : 'dual';
+  const rows = dashboardRows(current, (folder, selected) => {
+    assert.equal(folder, root);
+    assert.equal(selected, core);
+    return { status: '编译完成', icon: 'pass', seconds: '1.2', result };
+  });
+  assert.equal(rows[0].label, chip);
+  assert.equal(rows[1].label, path.basename(root));
+  assert.equal(rows[2].command.command, 'seekfree.build');
+  assert.equal(rows[3].command.command, 'seekfree.confirmFlash');
+  assert.deepEqual(rows[3].command.arguments, [root, core]);
+  assert.equal(rows[4].command.command, family === 'aurix' ? 'seekfree.aurixDebugBuild' : 'seekfree.setupDebug');
+  for (const id of ['lastTask', 'settings-gear', 'examples']) {
+    assert.equal(rows.find((row) => row.id === id).collapsibleState, vscode.TreeItemCollapsibleState.Collapsed);
+  }
+  if (result.debugBuild) {
+    const shortcut = rows.find((row) => row.command?.command === 'revealFileInOS');
+    assert.equal(shortcut.command.arguments[0].fsPath, result.elfPath);
+  }
+  const tools = rows.find((row) => row.id === 'settings-gear').children();
+  assert(tools.some((row) => row.command.command === 'seekfree.check'));
+  const error = dashboardRows({ ...current, tool: null }, () => ({
+    status: '编译失败', icon: 'error', problems: [{ file: root, line: 0, col: 0, message: 'test', severity: 'error' }],
+  }));
+  assert.equal(error[2].command.command, 'seekfree.selectToolchain');
+  const failed = error.find((row) => row.id === 'failedTask');
+  assert.equal(failed.collapsibleState, vscode.TreeItemCollapsibleState.Expanded);
+  assert.equal(failed.children[0].command.command, 'seekfree.goToProblem');
+}
+
 exports.run = async () => {
   const extension = vscode.extensions.getExtension('seekfree-local.seekfree-cyt4bb7-ide');
   assert(extension, '未加载 Seekfree 扩展');
@@ -43,6 +80,7 @@ exports.run = async () => {
         assert(file.startsWith(root + path.sep) && fs.statSync(file).size, '缺少构建产物 ' + file);
       }
     }
+    checkDashboard(root, family, target, result);
     const next = await exec('build');
     assert(next, '再次编译失败 ' + root);
     for (const part of parts(next)) {
@@ -55,6 +93,7 @@ exports.run = async () => {
         .filter((file) => fs.existsSync(file)).map((file) => [file, fs.readFileSync(file)]);
       const debug = await exec('aurixDebugBuild');
       assert(debug?.debugBuild && debug.label === target, root);
+      checkDashboard(root, family, target, debug);
       const dir = path.join(root, 'build-aurix', 'debug');
       assert.equal(path.dirname(debug.elfPath), dir);
       const [unit] = JSON.parse(fs.readFileSync(path.join(dir, 'compile_commands.json'), 'utf8'));

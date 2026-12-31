@@ -14,13 +14,19 @@ function item(label, icon, description, action, tooltip, ...args) {
   row.iconPath = new vscode.ThemeIcon(icon);
   row.description = description;
   row.tooltip = tooltip || label;
+  row.accessibilityInformation = { label: [label, description].filter(Boolean).join(' · ') };
   if (action) row.command = { command: 'seekfree.' + action, title: label, arguments: args };
   return row;
 }
 
-function group(label, icon, children, expanded = true) {
+function accent(row, color) {
+  row.iconPath = new vscode.ThemeIcon(row.iconPath.id, new vscode.ThemeColor(color));
+  return row;
+}
+
+function group(label, icon, children, expanded = true, id = icon) {
   const row = item(label, icon);
-  row.id = icon;
+  row.id = id;
   row.collapsibleState = expanded ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed;
   row.children = children;
   return row;
@@ -42,7 +48,11 @@ function encodingRow(root) {
 function resultRows(last) {
   if (!last) return [];
   const { status, icon, result, problems = [], seconds } = last;
-  const rows = [item(status, icon, seconds && seconds + ' s', 'showOutput')];
+  const failed = icon === 'error';
+  const color = failed ? 'errorForeground' : icon === 'pass' ? 'testing.iconPassed' : 'descriptionForeground';
+  const summary = seconds ? seconds + ' s' : '';
+  const rows = [];
+  const shortcuts = [];
   const parts = result?.core === 'dual' ? [result.cm7_0, result.cm7_1] : [result];
   for (const part of parts) {
     if (!part?.stats) continue;
@@ -55,28 +65,46 @@ function resultRows(last) {
         const used = part.sizeInfo[key + 'Bytes'];
         const max = part.sizeInfo[key + 'Total'];
         const pct = max ? 100 * used / max : 0;
-        const n = Math.min(8, Math.round(pct * 0.08));
-        rows.push(item(label + '  ' + formatKB(used), 'graph',
-          max ? '▰'.repeat(n) + '▱'.repeat(8 - n) + ' ' + pct.toFixed(1) + '%' : '',
-          'showOutput', prefix + label + (max ? ' / ' + formatKB(max) : '')));
+        const percent = max ? ' · ' + pct.toFixed(1) + '%' : '';
+        rows.push(item(label, 'graph', formatKB(used) + percent, 'showOutput',
+          prefix + label + ' · ' + formatKB(used) + (max ? ' / ' + formatKB(max) : '')));
       }
     } else if (part.debugBuild && part.elfPath) {
-      const elf = item('定位调试 ELF', 'file-binary', path.basename(part.elfPath), null, part.elfPath);
+      const elf = item('定位调试 ELF', 'file-binary', '', null, part.elfPath);
       elf.command = { command: 'revealFileInOS', title: elf.label, arguments: [vscode.Uri.file(part.elfPath)] };
-      rows.push(elf);
+      shortcuts.push(elf);
     } else if (part.hexPath) {
       rows.push(item(path.basename(part.hexPath), 'file-binary', '', 'showOutput', part.hexPath));
     }
   }
   if (problems.length) {
     const sorted = problems.slice().sort((a, b) => a.severity.localeCompare(b.severity));
-    for (const d of sorted.slice(0, 8)) {
-      rows.push(item(d.message.split('\n')[0], d.severity, path.basename(d.file) + ':' + (d.line + 1),
-        'goToProblem', d.file + '\n' + d.message, d));
-    }
-    if (problems.length > 8) rows.push(item('查看全部 ' + problems.length + ' 条诊断', 'list-unordered', '', 'problems'));
+    const issues = sorted.slice(0, 8).map((d) => accent(item(d.message.split('\n')[0], d.severity,
+      path.basename(d.file) + ':' + (d.line + 1), 'goToProblem', d.file + '\n' + d.message, d),
+    d.severity === 'error' ? 'errorForeground' : 'editorWarning.foreground'));
+    if (problems.length > 8) issues.push(item('全部诊断', 'list-unordered', String(problems.length), 'problems'));
+    rows.unshift(...issues);
   }
-  return [group('最近任务', 'history', rows)];
+  if (!rows.length && !failed) return [accent(item(status, icon, summary, 'showOutput', '查看输出'), color)];
+  rows.push(item('查看输出', 'output', '', 'showOutput'));
+  const details = group(status, icon, rows, failed, failed ? 'failedTask' : 'lastTask');
+  details.description = [problems.length ? problems.length + ' 条诊断' : '', summary].filter(Boolean).join(' · ');
+  details.accessibilityInformation = { label: status + ' ' + details.description };
+  return [accent(details, color), ...shortcuts];
+}
+
+function toolRows(current) {
+  const { root, tool } = current;
+  const cpp = completionStatus(current);
+  return [
+    item('全量重编', 'refresh', '', 'rebuild'),
+    item('检测下载器', 'plug', '', 'check', '尝试连接硬件，检测下载器'),
+    item('工具链检查', tool ? 'checklist' : 'warning', tool ? '离线' : '未找到', 'toolchainStatus',
+      '仅检查本地文件，不连接开发板\n' + (tool?.root || '')),
+    item('选择工具目录', 'folder', tool ? path.basename(tool.root) : '', 'selectToolchain', tool?.root),
+    item('代码补全', cpp.status === 'matched' ? 'pass' : 'info', cpp.label, 'completionStatus', cpp.hint),
+    encodingRow(root),
+  ].filter(Boolean);
 }
 
 function toolReport({ root, family, tool, cfg, chip }) {
@@ -119,45 +147,49 @@ function completionStatus(state) {
   });
 }
 
+function dashboardRows(current, lastTask) {
+  const { root, family, chip, tool, pinned, cfg, projects, chipName } = current;
+  const result = [];
+  if (root) {
+    const canSwitch = family === 'cyt4bb7';
+    const core = canSwitch ? cfg.targetCore : family === 'cyt2bl3' ? 'cm4' : '';
+    const coreName = core === 'dual' ? '双核' : core.toUpperCase();
+    result.push(
+      item(chip, 'circuit-board', coreName, canSwitch && 'selectCore',
+        canSwitch ? '切换目标核' : chip),
+      item(path.basename(root), pinned ? 'pin' : 'folder-opened', '', 'selectProject',
+        (pinned ? '已固定' : '跟随编辑器') + ' · 点击切换例程\n' + root));
+    if (!tool) result.push(accent(item('选择工具目录', 'warning', '未找到工具链', 'selectToolchain'),
+      'editorWarning.foreground'));
+    result.push(
+      accent(item('编译', 'tools', 'F7', 'build', '增量编译当前例程'), 'testing.iconPassed'),
+      accent(item('下载', 'zap', 'F8', 'confirmFlash', '确认后下载并校验 · F8 直接写入\n' + root, root, core), 'charts.blue'),
+      accent(core
+        ? item('生成调试配置', 'debug-alt', '', 'setupDebug', '生成 Cortex-Debug 配置，供 F5 调试使用')
+        : item('生成调试 ELF', 'debug-alt', '', 'aurixDebugBuild',
+          'miniWiggler · 独立构建 -Og -g3，不连接开发板。请在 ADS 或兼容的外部调试器中启动调试。'),
+        'charts.purple'),
+      ...resultRows(lastTask(root, core)),
+      group('更多工具', 'settings-gear', () => toolRows(current), false));
+  } else {
+    result.push(item('选择逐飞例程', 'folder-opened', '', 'selectProject'));
+  }
+  const targets = projects();
+  const examples = group('工作区例程', 'list-tree', () => [
+    item('自动跟随编辑器', 'sync', '', 'pinProject'),
+    ...targets.map((p) => item(path.basename(p), p === root ? 'check' : 'folder', chipName(p), 'pinProject', p, p)),
+  ], !root, root ? 'examples' : 'chooseExample');
+  examples.description = String(targets.length);
+  examples.accessibilityInformation = { label: '工作区例程 ' + targets.length };
+  if (targets.length > 1 || pinned || (!root && targets.length)) result.push(examples);
+  return result;
+}
+
 function createDashboard(context, state, pin, buildFlash) {
   const changed = new vscode.EventEmitter();
   const history = new Map();
   const key = (root, core) => root + '|' + core;
-  function rows() {
-    const current = state();
-    const { root, family, chip, tool, pinned, cfg, projects, chipName } = current;
-    const result = [];
-    if (root) {
-      const canSwitch = family === 'cyt4bb7';
-      const core = canSwitch ? cfg.targetCore : family === 'cyt2bl3' ? 'cm4' : '';
-      result.push(item(path.basename(root), pinned ? 'pin' : 'folder-opened', pinned ? '固定' : '跟随', 'selectProject', root),
-        item(chip, 'circuit-board', core === 'dual' ? '双核' : core.toUpperCase(), canSwitch && 'selectCore'),
-        item('工具链检查', tool ? 'pass' : 'warning', tool ? path.basename(tool.root) : '未找到', 'toolchainStatus',
-          '仅检查本地文件，不连接开发板\n' + (tool?.root || '')),
-        item('选择工具目录', 'folder', '', 'selectToolchain'));
-      const cpp = completionStatus(current);
-      result.push(item('代码补全', cpp.status === 'matched' ? 'pass' : 'info', cpp.label, 'completionStatus', cpp.hint));
-      const encoding = encodingRow(root);
-      if (encoding) result.push(encoding);
-      result.push(group('常用操作', 'tools', [
-        item('编译', 'play', 'F7', 'build'),
-        item('全量重编', 'refresh', '', 'rebuild'),
-        item('下载并校验…', 'cloud-download', 'F8', 'confirmFlash', root, root, core),
-        item('检测下载器', 'plug', '', 'check'),
-        core ? item('生成调试配置', 'debug-alt', '', 'setupDebug')
-          : item('生成调试 ELF', 'debug-alt', 'miniWiggler', 'aurixDebugBuild',
-            '独立构建 -Og -g3，不连接开发板。实际调试需在 ADS 或兼容的外部调试器中启动。'),
-      ]), ...resultRows(history.get(key(root, core))));
-    } else {
-      result.push(item('选择逐飞例程', 'folder-opened', '', 'selectProject'));
-    }
-    const targets = projects();
-    result.push(group('工作区例程 · ' + targets.length, 'list-tree', () => [
-      item('自动跟随编辑器', 'sync', '', 'pinProject'),
-      ...targets.map((p) => item(path.basename(p), p === root ? 'check' : 'folder', chipName(p), 'pinProject', p, p)),
-    ], !root || targets.length <= 6));
-    return result;
-  }
+  const rows = () => dashboardRows(state(), (root, core) => history.get(key(root, core)));
   const provider = {
     onDidChangeTreeData: changed.event,
     getChildren: (el) => !el ? rows() : typeof el.children === 'function' ? el.children() : el.children,
@@ -181,4 +213,4 @@ function createDashboard(context, state, pin, buildFlash) {
   };
 }
 
-module.exports = { createDashboard, toolReport, completionStatus };
+module.exports = { createDashboard, dashboardRows, toolReport, completionStatus };

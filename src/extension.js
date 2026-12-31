@@ -19,7 +19,6 @@ const {
   runBuild,
   runFlash,
   runCheck,
-  formatKB,
 } = require('./runner');
 const { createDashboard, toolReport, completionStatus } = require('./dashboard');
 const { findFunctions } = require('./definitions');
@@ -85,7 +84,7 @@ function activate(context) {
   });
   const dashboard = createDashboard(context, state, pinProject, async (root, core) => {
     if (!root || root !== activeProjectRoot) return;
-    const target = chipName(root) + ' ' + core.toUpperCase();
+    const target = [chipName(root), core === 'dual' ? '双核' : core.toUpperCase()].filter(Boolean).join(' · ');
     const choice = await vscode.window.showWarningMessage('确认下载到 ' + target + '？',
       { modal: true, detail: root + '\n会编译并写入开发板 Flash。' }, '下载并校验');
     if (choice !== '下载并校验') return;
@@ -96,53 +95,31 @@ function activate(context) {
     return vscode.commands.executeCommand('seekfree.flash');
   });
 
-  // Minimalist status bar items (left side: project + core + build + flash + check; right side: portable toolchain indicator)
-  const projectItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 104);
-  projectItem.command = 'seekfree.selectProject';
+  function statusButton(id, name, priority, command) {
+    const button = vscode.window.createStatusBarItem('seekfree.' + id, vscode.StatusBarAlignment.Left, priority);
+    button.name = 'Seekfree · ' + name;
+    button.command = 'seekfree.' + command;
+    context.subscriptions.push(button);
+    return button;
+  }
+  context.subscriptions.push(output, diagnostics, { dispose: () => clearTimeout(resetTimer) });
+  const projectItem = statusButton('project', '例程', 104, 'selectProject');
+  const coreItem = statusButton('core', '芯片与目标核', 103, 'selectCore');
+  const buildItem = statusButton('build', '编译', 102, 'build');
+  const flashItem = statusButton('flash', '下载', 101, 'flash');
+  const statusItem = statusButton('task', '任务', 100, 'showOutput');
+  const toolchainItem = statusButton('toolchain', '工具链', 99, 'selectToolchain');
+  buildItem.text = '$(tools)';
+  buildItem.accessibilityInformation = { label: '编译当前例程 F7' };
+  flashItem.text = '$(zap)';
+  flashItem.accessibilityInformation = { label: '下载到开发板 F8' };
+  toolchainItem.text = '$(warning) 选择工具目录';
+  toolchainItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
 
-  const coreItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 103);
-  coreItem.command = 'seekfree.selectCore';
-
-  const buildItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 102);
-  buildItem.command = 'seekfree.build';
-
-  const flashItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 101);
-  flashItem.command = 'seekfree.flash';
-
-  const checkItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
-  checkItem.command = 'seekfree.check';
-
-  const toolchainItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-  toolchainItem.command = 'seekfree.selectToolchain';
-
-  context.subscriptions.push(
-    output,
-    diagnostics,
-    projectItem,
-    coreItem,
-    buildItem,
-    flashItem,
-    checkItem,
-    toolchainItem
-  );
-
-  function setIdleButtons() {
-    if (resetTimer) {
-      clearTimeout(resetTimer);
-      resetTimer = null;
-    }
-    buildItem.text = '$(tools) 编译';
-    const chip = chipName(activeProjectRoot);
-    buildItem.tooltip = `编译当前 ${chip} 例程 (F7)`;
-    buildItem.backgroundColor = undefined;
-
-    flashItem.text = '$(zap) 下载';
-    flashItem.tooltip = `编译并下载到 ${chip} 开发板 (F8)`;
-    flashItem.backgroundColor = undefined;
-
-    checkItem.text = '$(plug) 检测';
-    checkItem.tooltip = activeProjectFamily === 'aurix' ? '检测 AURIX 工具链与下载器' : `检测 CMSIS-DAP 与 ${chip} 连接`;
-    checkItem.backgroundColor = undefined;
+  function hideTask() {
+    clearTimeout(resetTimer);
+    statusItem.hide();
+    statusItem.backgroundColor = undefined;
   }
 
   function refreshState() {
@@ -193,33 +170,23 @@ function activate(context) {
         coreItem.show();
       }
 
-      if (!isBusy) {
-        setIdleButtons();
-      }
+      if (!isBusy) hideTask();
+      buildItem.tooltip = '编译 ' + getProjectLabel(activeProjectRoot) + ' (F7)';
+      flashItem.tooltip = '下载并校验… · ' + chipName(activeProjectRoot) + '（F8 直接写入）';
+      flashItem.command = {
+        command: 'seekfree.confirmFlash',
+        title: '下载并校验',
+        arguments: [activeProjectRoot, activeProjectFamily === 'cyt4bb7' ? cfg.targetCore :
+          activeProjectFamily === 'cyt2bl3' ? 'cm4' : ''],
+      };
       buildItem.show();
       flashItem.show();
-      checkItem.show();
-
-      if (activeProjectFamily === 'aurix') {
-        if (activeAurixToolchain) {
-          toolchainItem.text = '$(folder) AURIX工具';
-          toolchainItem.tooltip = `AURIX TriCore GCC 工具目录\n路径：${activeAurixToolchain.root}\n来源：${activeAurixToolchain.source}`;
-          toolchainItem.backgroundColor = undefined;
-        } else {
-          toolchainItem.text = '$(warning) 未找到AURIX工具';
-          toolchainItem.tooltip = '请在设置 seekfree.aurixStudioRoot 中指定 AURIX Development Studio 目录';
-          toolchainItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
-        }
-      } else if (activeToolchain) {
-        toolchainItem.text = '$(folder) 工具目录';
-        toolchainItem.tooltip = `便携工具目录（免系统环境变量）\n路径：${activeToolchain.root}\n来源：${activeToolchain.source}\n点击可迁移/重新指定目录`;
-        toolchainItem.backgroundColor = undefined;
+      if (activeAurixToolchain || activeToolchain) {
+        toolchainItem.hide();
       } else {
-        toolchainItem.text = '$(warning) 选择工具目录';
-        toolchainItem.tooltip = '未找到当前芯片可用的 ARM 工具，点击选择便携目录';
-        toolchainItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+        toolchainItem.tooltip = '未找到 ' + chipName(activeProjectRoot) + ' 工具链，点击选择目录';
+        toolchainItem.show();
       }
-      toolchainItem.show();
     } else {
       if (pinnedProjectRoot || listProjects().length > 1) {
         projectItem.text = '$(list-selection) 选择例程';
@@ -231,7 +198,7 @@ function activate(context) {
       coreItem.hide();
       buildItem.hide();
       flashItem.hide();
-      checkItem.hide();
+      if (!isBusy) hideTask();
       toolchainItem.hide();
     }
   }
@@ -341,7 +308,7 @@ function activate(context) {
     return activeProjectRoot;
   }
 
-  async function executeWithProgress({ title, statusItem, idleLabel, action, cm0 = false }) {
+  async function executeWithProgress({ title, idleLabel, action, cm0 = false }) {
     if (isBusy) {
       vscode.window.showInformationMessage('Seekfree：当前已有编译或下载任务正在执行，请稍候。');
       return;
@@ -349,13 +316,13 @@ function activate(context) {
 
     isBusy = true;
     try {
-      return await runTask({ title, statusItem, idleLabel, action, cm0 });
+      return await runTask({ title, idleLabel, action, cm0 });
     } finally {
       isBusy = false;
     }
   }
 
-  async function runTask({ title, statusItem, idleLabel, action, cm0 }) {
+  async function runTask({ title, idleLabel, action, cm0 }) {
     const projectRoot = await ensureProjectInteractive();
     if (!projectRoot) {
       return;
@@ -403,10 +370,7 @@ function activate(context) {
       vscode.window.showWarningMessage('当前例程、芯片或目标核已变更，请确认目标后重试。');
       return;
     }
-    if (resetTimer) {
-      clearTimeout(resetTimer);
-      resetTimer = null;
-    }
+    hideTask();
     output.clear();
     const core = family === 'aurix' ? '' : cfg.targetCore;
     const started = Date.now();
@@ -420,13 +384,10 @@ function activate(context) {
     if (cfg.autoOpenOutput) {
       output.show(true);
     }
-    setIdleButtons();
+    statusItem.tooltip = title + ' · ' + getProjectLabel(projectRoot) + '\n点击查看输出';
+    statusItem.text = '$(sync~spin) ' + idleLabel;
+    statusItem.show();
     update('进行中', 'sync~spin');
-
-    const miniBar = (pct) => {
-      const filled = Math.max(0, Math.min(10, Math.round(pct / 10)));
-      return '[' + '█'.repeat(filled) + '░'.repeat(10 - filled) + ']';
-    };
 
     try {
       const result = await vscode.window.withProgress(
@@ -437,7 +398,6 @@ function activate(context) {
         },
         async (progress, cancelToken) => {
           progress.report({ increment: 0, message: '0% · 准备中...' });
-          statusItem.text = `$(sync~spin) ${idleLabel} 0% ${miniBar(0)}`;
 
           const res = await action({
             projectRoot,
@@ -464,7 +424,7 @@ function activate(context) {
                 increment: delta,
                 message: `${clamped}% · ${message}`,
               });
-              statusItem.text = `$(sync~spin) ${idleLabel} ${clamped}% ${miniBar(clamped)}`;
+              statusItem.text = `$(sync~spin) ${idleLabel} ${Math.round(clamped)}%`;
             },
           });
 
@@ -479,17 +439,13 @@ function activate(context) {
       update('完成', 'pass', result, result?.diagnostics);
       if (idleLabel !== '检测') publishDiagnostics(result?.diagnostics);
 
-      statusItem.text = `$(check) ${idleLabel} 100% ${miniBar(100)}`;
-      statusItem.backgroundColor = undefined;
-
-      const sizeText = result?.sizeInfo
-        ? `（Flash ${formatKB(result.sizeInfo.flashBytes)} ${result.sizeInfo.flashPct != null ? `(${result.sizeInfo.flashPct.toFixed(1)}%)` : ''} / RAM ${formatKB(result.sizeInfo.ramBytes)} ${result.sizeInfo.ramPct != null ? `(${result.sizeInfo.ramPct.toFixed(1)}%)` : ''}）`
-        : '';
+      statusItem.text = '$(check) ' + idleLabel + '完成 · ' + ((Date.now() - started) / 1000).toFixed(1) + ' s';
+      resetTimer = setTimeout(hideTask, 4500);
 
       if (family === 'cyt4bb7' && cfg.targetCore === 'cm7_0' &&
           (result?.needsCm0BootHex || (result?.diagInfo?.m0Reset && !result.diagInfo.isCm0BootHex))) {
         const pick = await vscode.window.showWarningMessage(
-          `${title}完成 100%${sizeText}。检测到芯片 M0+ 引导区不是 cm0_boot.hex（可能导致 CM7_0 核未启动、屏幕白屏）。是否一键写回 cm0_boot.hex 启动引导并重新下载？`,
+          `${title}完成。检测到芯片 M0+ 引导区不是 cm0_boot.hex（可能导致 CM7_0 核未启动、屏幕白屏）。是否一键写回 cm0_boot.hex 启动引导并重新下载？`,
           '写入 cm0_boot 引导并下载',
           '暂不'
         );
@@ -498,15 +454,9 @@ function activate(context) {
           await vscode.commands.executeCommand('seekfree.installCm0BootAndFlash');
           return;
         }
-      } else {
-        vscode.window.showInformationMessage(`${title}完成 100%${sizeText}`);
+      } else if (idleLabel === '检测' || idleLabel === '下载') {
+        vscode.window.showInformationMessage(title + '完成');
       }
-
-      resetTimer = setTimeout(() => {
-        if (!isBusy) {
-          setIdleButtons();
-        }
-      }, 4500);
       return result;
     } catch (err) {
       update(err?.isCancelled ? '已取消' : '失败', err?.isCancelled ? 'circle-slash' : 'error', null, err?.diagnostics || []);
@@ -525,11 +475,7 @@ function activate(context) {
         }
         vscode.window.showErrorMessage(`${title}失败：${msg}`);
       }
-      resetTimer = setTimeout(() => {
-        if (!isBusy) {
-          setIdleButtons();
-        }
-      }, 6000);
+      resetTimer = setTimeout(hideTask, 6000);
     }
   }
 
@@ -594,7 +540,6 @@ function activate(context) {
       }
       return executeWithProgress({
         title: '生成 AURIX 调试 ELF',
-        statusItem: buildItem,
         idleLabel: '调试构建',
         action: ({ projectRoot, aurixToolchain, cfg, cancelToken, onProgress, onLog }) => {
           if (!aurixToolchain) throw new Error('当前例程已改变，请重新选择 AURIX 目标。');
@@ -609,7 +554,6 @@ function activate(context) {
     vscode.commands.registerCommand('seekfree.build', () =>
       executeWithProgress({
         title: '编译',
-        statusItem: buildItem,
         idleLabel: '编译',
         action: ({ projectRoot, family, toolchain, aurixToolchain, cfg, cancelToken, onProgress, onLog }) =>
           family === 'aurix'
@@ -643,7 +587,6 @@ function activate(context) {
     vscode.commands.registerCommand('seekfree.rebuild', () =>
       executeWithProgress({
         title: '全量重编',
-        statusItem: buildItem,
         idleLabel: '编译',
         action: ({ projectRoot, family, toolchain, aurixToolchain, cfg, cancelToken, onProgress, onLog }) =>
           family === 'aurix'
@@ -677,7 +620,6 @@ function activate(context) {
     vscode.commands.registerCommand('seekfree.flash', () =>
       executeWithProgress({
         title: '下载',
-        statusItem: flashItem,
         idleLabel: '下载',
         action: ({ projectRoot, family, toolchain, aurixToolchain, cfg, cancelToken, onProgress, onLog }) =>
           family === 'aurix'
@@ -713,7 +655,6 @@ function activate(context) {
     vscode.commands.registerCommand('seekfree.check', () =>
       executeWithProgress({
         title: '检测连接',
-        statusItem: checkItem,
         idleLabel: '检测',
         action: ({ projectRoot, family, toolchain, aurixToolchain, cfg, cancelToken, onProgress, onLog }) =>
           family === 'aurix'
@@ -749,7 +690,6 @@ function activate(context) {
       await executeWithProgress({
         title: '写入 cm0_boot 并下载',
         cm0: true,
-        statusItem: flashItem,
         idleLabel: '下载',
         action: ({ projectRoot, toolchain, cfg, cancelToken, onProgress, onLog }) =>
           runFlash({
@@ -782,7 +722,6 @@ function activate(context) {
       await executeWithProgress({
         title: '恢复引导并下载',
         cm0: true,
-        statusItem: flashItem,
         idleLabel: '下载',
         action: ({ projectRoot, toolchain, cfg, cancelToken, onProgress, onLog }) =>
           runFlash({

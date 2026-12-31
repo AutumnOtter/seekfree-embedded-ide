@@ -1,3 +1,14 @@
+# Seekfree Embedded IDE 0.5.5 验证记录
+
+2027-01-01 · Windows · VS Code 隔离扩展宿主
+
+- 24 项 Node 测试通过。解包 VSIX 后在 TC387 GPIO、TC387 UART、TC264 GPIO、CYT4BB7 双核 IPC、CYT2BL3 摄像头五个例程上通过构建与增量检查。三个 AURIX 例程通过调试 ELF 源码定位检查。
+- 使用 VS Code 原生 TreeItem 检查侧栏的当前目标、三个操作入口、下载确认参数、工具及例程折叠、成功任务摘要、调试 ELF 快捷入口。模拟缺失工具链和编译错误，检查提示、默认展开状态与诊断跳转命令。
+- 未连接开发板，未执行检测下载器或下载。F8 保留原有直接下载行为。未验证所有主题和窗口尺寸。
+- VSIX 的 SHA-256 为 `a96a331b405b90d137a7aad512d2f4e9b9e9917c9e1d092fe4a35e0e56c66aa9`。
+
+---
+
 # Seekfree Embedded IDE 0.5.4 验证记录
 
 2027-01-01 · Windows · VS Code 隔离扩展宿主 · AURIX Development Studio 1.10.28
