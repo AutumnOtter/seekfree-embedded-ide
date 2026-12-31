@@ -14,6 +14,52 @@ const { verifyAdapter, sessionName } = require('./loopback.cjs');
 const { inspectToolchainRoot } = require('../src/toolchain');
 const { getProjectFamily } = require('../src/project');
 
+function mainBreakpoint(config, source) {
+  const steps = config.request === 'launch' ? config.preLaunchCommands : config.preAttachCommands;
+  const input = [
+    '1-gdb-set auto-load off',
+    '2-file-exec-and-symbols ' + JSON.stringify(config.executable),
+    '3' + steps[0], '4' + steps[1],
+    '5-break-insert ' + JSON.stringify(source + ':main'), '6-gdb-exit', '',
+  ].join('\n');
+  const output = execFileSync(config.gdbPath, ['-nx', '-q', '--interpreter=mi2'],
+    { cwd: config.cwd, input, windowsHide: true, timeout: 15000, encoding: 'utf8' });
+  return parseBreakpoint(output, 5);
+}
+
+// Check a Unicode identifier independently of the example sources. Compare
+// &symbol with nm, since the simulated core does not contain the program data.
+async function checkWatch(extension, tool, folder) {
+  const { createSymbolStore } = require(path.join(extension.extensionPath, 'src', 'debugSymbols'));
+  const store = createSymbolStore();
+  const cwd = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'seekfree-变量 '));
+  const source = path.join(cwd, 'main.c');
+  const elf = path.join(cwd, 'test.elf');
+  try {
+    fs.writeFileSync(source, 'volatile int 计数器 = 42;\nint main(void) {\n  return 计数器;\n}\n', { flag: 'wx' });
+    const opts = { cwd, windowsHide: true, timeout: 15000, encoding: 'utf8' };
+    execFileSync(tool.gccExe, [
+      '-g3', '-Og', '-nostdlib', '-finput-charset=UTF-8', '-fdebug-prefix-map=' + cwd + '=.',
+      '-mcpu=cortex-m4', '-mthumb', '-Wl,-e,main', 'main.c', '-o', 'test.elf',
+    ], opts);
+    const symbols = execFileSync(path.join(tool.gccBinDir, 'arm-none-eabi-nm.exe'), ['test.elf'], opts);
+    const address = symbols.match(/^([\da-f]+) D 计数器\s*$/im)?.[1];
+    assert(address, 'Missing Unicode data symbol');
+    for (const request of ['launch', 'attach']) {
+      const config = store.prepare({ request, cwd, gdbPath: tool.gdbExe, armToolchainPath: tool.gccBinDir }, cwd, elf);
+      const file = source.replaceAll('\\', '/');
+      await verifyAdapter(folder, config, file, mainBreakpoint(config, file), {
+        name: '计数器', address: parseInt(address, 16),
+      });
+      console.log('PASS WATCH', request, address);
+    }
+  } finally {
+    store.dispose();
+    for (const file of [elf, source]) if (fs.existsSync(file)) fs.unlinkSync(file);
+    fs.rmdirSync(cwd);
+  }
+}
+
 exports.run = async () => {
   const cortex = vscode.extensions.getExtension('marus25.cortex-debug');
   const seekfree = vscode.extensions.getExtension('seekfree-local.seekfree-cyt4bb7-ide');
@@ -59,15 +105,7 @@ exports.run = async () => {
             '-environment-cd ' + JSON.stringify(path.dirname(resolved.executable).replaceAll('\\', '/')),
             '-gdb-set substitute-path . ' + JSON.stringify(root.replaceAll('\\', '/')),
           ]);
-          const input = [
-            '1-gdb-set auto-load off',
-            '2-file-exec-and-symbols ' + JSON.stringify(resolved.executable),
-            '3' + steps[0], '4' + steps[1],
-            '5-break-insert ' + JSON.stringify(source + ':main'), '6-gdb-exit', '',
-          ].join('\n');
-          const output = execFileSync(tool.gdbExe, ['-nx', '-q', '--interpreter=mi2'],
-            { cwd: root, input, windowsHide: true, timeout: 15000, encoding: 'utf8' });
-          const bp = parseBreakpoint(output, 5);
+          const bp = mainBreakpoint(resolved, source);
           console.log('PASS MI', core, request, bp.address, bp.line);
           await verifyAdapter(folder, resolved, source, bp);
           console.log('PASS ADAPTER', core, request, bp.address, bp.line);
@@ -76,6 +114,7 @@ exports.run = async () => {
       }
     }
     assert.equal(count, 6);
+    await checkWatch(seekfree, tool, vscode.workspace.workspaceFolders[0]);
   } finally {
     gate.dispose();
     await vscode.commands.executeCommand('seekfree.pinProject');

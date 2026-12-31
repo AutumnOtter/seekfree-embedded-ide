@@ -63,7 +63,7 @@ async function simulate(pc) {
   };
 }
 
-async function verifyAdapter(folder, config, file, bp) {
+async function verifyAdapter(folder, config, file, bp, watch) {
   const server = await simulate(Number(bp.address));
   const marker = new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(file), new vscode.Position(bp.line - 1, 0)));
   let session, verified, ready, timer;
@@ -102,6 +102,13 @@ async function verifyAdapter(folder, config, file, bp) {
     });
     assert.equal(path.relative(stackFrames[0].source.path, file), '');
     assert.equal(stackFrames[0].line, bp.line);
+    if (watch) {
+      const { result } = await session.customRequest('evaluate', {
+        expression: '&' + watch.name, context: 'watch', frameId: stackFrames[0].id,
+      });
+      assert.equal(Number(result.match(/0x[\da-f]+/i)?.[0]), watch.address, result);
+      assert(result.includes(watch.name), result);
+    }
     assert(verified, 'No verified breakpoint at ' + file + ':' + bp.line);
   } finally {
     clearTimeout(timer);
