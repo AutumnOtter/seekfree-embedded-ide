@@ -1,3 +1,26 @@
+# Seekfree Embedded IDE 0.5.2 验证记录
+
+2026-12-31 · VS Code 1.151.1 · Microsoft C/C++ 1.33.1 · 四个独立工作区文件夹
+
+## 补全与本工程函数跳转
+
+同一窗口打开四个例程副本。初次索引期间，C/C++ 的定义提供程序有一次从 CYT2BL3 的 ips200_init 返回 TC264 的同名函数。新命令 `seekfree.goToProjectFunction` 使用当前例程和目标核的编译数据库限定候选源文件。原 F12 保留，新增 Ctrl+Alt+F12。
+
+在隔离扩展宿主中加载解包版和 C/C++，依次打开下列入口、检查数据库、执行编译、将光标定位到调用处并执行新命令。断言目标路径属于原工程、文件名正确且选中文本等于函数名。
+
+| 目标 | 入口 | 函数 | 实测目标文件 |
+| --- | --- | --- | --- |
+| TC387 GPIO | cpu0_main.c | gpio_init | TC387 工程的 zf_driver_gpio.c |
+| TC264 GPIO | cpu0_main.c | gpio_init | TC264 工程的 zf_driver_gpio.c |
+| CYT4BB7 IPC 双核 | main_cm7_0.c | ipc_send_data | zf_driver_ipc.c |
+| CYT2BL3 摄像头 | main_cm4.c | ips200_init | zf_device_ips200.c |
+
+四个入口均识别为 GBK，中文可读，数据库路径匹配，四项编译与本工程跳转均通过。验证调用了命令，没有模拟物理按键。该跳转查找 C 文件中的常规函数实现，不执行预处理或处理头文件内联函数。配置检查不表示索引完成，也不替代 C/C++ 语义分析。未验证硬件下载、启动或断点。
+
+`npm test` 通过 21 项测试。逐项核对包内清单、README、脚本和图标。VSIX 的 SHA-256 为 `e2e16ac547f7fbb7de3002c2f7f519c8f3a9909836ecff75fdca0f21eebfecb7`。
+
+---
+
 # Seekfree Embedded IDE 0.5.1 验证记录
 
 2026-12-31 · Windows · 独立 VS Code 扩展宿主 · 5 个逐飞例程副本

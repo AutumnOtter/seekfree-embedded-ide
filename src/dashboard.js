@@ -3,6 +3,7 @@
 const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
+const { inspectCompletion } = require('./completion');
 const { decode } = require('./diagnostics');
 const { formatKB } = require('./runner');
 const { detectAurixCpu, findBundledGnucLsl } = require('./aurix');
@@ -102,12 +103,23 @@ function toolReport({ root, family, tool, cfg, chip }) {
   return lines;
 }
 
+function completionStatus(state) {
+  const uri = vscode.Uri.file(state.root);
+  return inspectCompletion({
+    ...state,
+    installed: Boolean(vscode.extensions.getExtension('ms-vscode.cpptools')),
+    engine: vscode.workspace.getConfiguration('C_Cpp', uri).get('intelliSenseEngine', 'default'),
+    folder: vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath,
+  });
+}
+
 function createDashboard(context, state, pin, buildFlash) {
   const changed = new vscode.EventEmitter();
   const history = new Map();
   const key = (root, core) => root + '|' + core;
   function rows() {
-    const { root, family, chip, tool, pinned, cfg, projects, chipName } = state();
+    const current = state();
+    const { root, family, chip, tool, pinned, cfg, projects, chipName } = current;
     const result = [];
     if (root) {
       const canSwitch = family === 'cyt4bb7';
@@ -117,6 +129,8 @@ function createDashboard(context, state, pin, buildFlash) {
         item('工具链检查', tool ? 'pass' : 'warning', tool ? path.basename(tool.root) : '未找到', 'toolchainStatus',
           '仅检查本地文件，不连接开发板\n' + (tool?.root || '')),
         item('选择工具目录', 'folder', '', 'selectToolchain'));
+      const cpp = completionStatus(current);
+      result.push(item('代码补全', cpp.status === 'matched' ? 'pass' : 'info', cpp.label, 'completionStatus', cpp.hint));
       const encoding = encodingRow(root);
       if (encoding) result.push(encoding);
       result.push(group('常用操作', 'tools', [
@@ -159,4 +173,4 @@ function createDashboard(context, state, pin, buildFlash) {
   };
 }
 
-module.exports = { createDashboard, toolReport };
+module.exports = { createDashboard, toolReport, completionStatus };

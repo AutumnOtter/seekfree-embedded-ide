@@ -9,6 +9,7 @@ const {
 } = require('./toolchain');
 const {
   getProjectFamily,
+  findProjectRootFromFile,
   saveBuildInputs,
   selectRoot,
   discoverWorkspaceProjects,
@@ -20,7 +21,8 @@ const {
   runCheck,
   formatKB,
 } = require('./runner');
-const { createDashboard, toolReport } = require('./dashboard');
+const { createDashboard, toolReport, completionStatus } = require('./dashboard');
+const { findFunctions } = require('./definitions');
 const { explain } = require('./diagnostics');
 const { generateDebugConfigs } = require('./debug');
 const {
@@ -530,9 +532,52 @@ function activate(context) {
     }
   }
 
+  async function goToProjectFunction() {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.document.uri.scheme !== 'file') return;
+    const doc = editor.document;
+    const range = doc.getWordRangeAtPosition(editor.selection.active, /[A-Za-z_]\w*/);
+    if (!range) return vscode.window.showInformationMessage('请将光标放在 C 函数名上。');
+    const name = doc.getText(range);
+    const current = state();
+    if (!current.root || findProjectRootFromFile(doc.fileName) !== current.root) {
+      return vscode.window.showWarningMessage('当前源码与所选例程不一致，请切换例程或使用自动跟随。');
+    }
+    const { database } = completionStatus(current);
+    const dirty = new Map(vscode.workspace.textDocuments
+      .filter((d) => d.isDirty && d.uri.scheme === 'file').map((d) => [d.fileName, d]));
+    let hits;
+    try {
+      hits = await findFunctions({ ...current, database, name, openText: (file) => dirty.get(file)?.getText() });
+    } catch {
+      return vscode.window.showWarningMessage('无法读取当前目标的编译数据库，请先按 F7 编译。');
+    }
+    if (!hits.length) return vscode.window.showInformationMessage('本工程已编译的 C 文件中未找到 ' + name + ' 的实现。');
+    if (vscode.window.activeTextEditor !== editor || activeProjectRoot !== current.root) return;
+    const selected = hits.length === 1 ? hits[0] : await vscode.window.showQuickPick(hits.map((hit) => ({
+      ...hit, label: path.relative(current.root, hit.file) + ':' + (hit.line + 1),
+    })), { placeHolder: '选择 ' + name + ' 的实现位置' });
+    if (!selected || activeProjectRoot !== current.root) return;
+    const { line, col, file } = selected;
+    await vscode.window.showTextDocument(vscode.Uri.file(file), {
+      selection: new vscode.Range(line, col, line, col + name.length),
+    });
+    return selected;
+  }
+
   // Register Commands
   context.subscriptions.push(
+    vscode.commands.registerCommand('seekfree.goToProjectFunction', goToProjectFunction),
     vscode.commands.registerCommand('seekfree.refresh', refreshProjects),
+    vscode.commands.registerCommand('seekfree.completionStatus', () => {
+      refreshState();
+      if (!activeProjectRoot) return vscode.window.showWarningMessage('请先选择逐飞例程。');
+      const check = completionStatus(state());
+      output.appendLine(['[代码补全] ' + check.label, check.hint,
+        '配置文件 ' + check.properties, '目标数据库 ' + check.database].join('\n'));
+      output.show(true);
+      return check;
+    }),
     vscode.commands.registerCommand('seekfree.toolchainStatus', () => {
       refreshState();
       if (!activeProjectRoot) return vscode.window.showWarningMessage('请先选择逐飞例程。');
@@ -826,7 +871,9 @@ function activate(context) {
     vscode.workspace.onDidCreateFiles(refreshProjects),
     vscode.workspace.onDidDeleteFiles(refreshProjects),
     vscode.workspace.onDidRenameFiles(refreshProjects),
+    vscode.extensions.onDidChange(() => dashboard.refresh()),
     vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('C_Cpp.intelliSenseEngine')) dashboard.refresh();
       if (e.affectsConfiguration('seekfree')) {
         refreshState();
       }

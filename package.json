@@ -2,7 +2,7 @@
   "name": "seekfree-cyt4bb7-ide",
   "displayName": "Seekfree Embedded IDE (TC387 / TC264 / CYT4BB7 / CYT2BL3)",
   "description": "逐飞例程自动识别、GCC 增量编译与下载，支持 TC387、TC264、CYT4BB7 和 CYT2BL3。",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "publisher": "seekfree-local",
   "license": "MIT",
   "engines": {
@@ -108,6 +108,16 @@
         "title": "离线检查当前工具链",
         "category": "Seekfree",
         "icon": "$(checklist)"
+      },
+      {
+        "command": "seekfree.completionStatus",
+        "title": "检查当前工程的 C/C++ 补全配置",
+        "category": "Seekfree"
+      },
+      {
+        "command": "seekfree.goToProjectFunction",
+        "title": "转到本工程函数实现",
+        "category": "Seekfree"
       }
     ],
     "menus": {
@@ -157,6 +167,13 @@
           "when": "view == seekfree.dashboard",
           "group": "navigation@2"
         }
+      ],
+      "editor/context": [
+        {
+          "command": "seekfree.goToProjectFunction",
+          "when": "seekfree.hasProject && (editorLangId == c || editorLangId == cpp)",
+          "group": "navigation@4"
+        }
       ]
     },
     "keybindings": [
@@ -169,6 +186,11 @@
         "command": "seekfree.flash",
         "key": "f8",
         "when": "seekfree.hasProject"
+      },
+      {
+        "command": "seekfree.goToProjectFunction",
+        "key": "ctrl+alt+f12",
+        "when": "seekfree.hasProject && (editorLangId == c || editorLangId == cpp) && editorTextFocus"
       }
     ],
     "configuration": {

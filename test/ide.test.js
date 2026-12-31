@@ -326,3 +326,56 @@ test('failed or re-dirtied saves must stop the build', async (t) => {
     assert.equal(await saveBuildInputs({ textDocuments: [doc] }, root, 'aurix'), false);
   }
 });
+
+test('completion checks the profile, workspace scope and database for the selected core', (t) => {
+  const { root, write } = fixture(t);
+  const { inspectCompletion } = require('../src/completion');
+  const inspect = (overrides = {}) => inspectCompletion({
+    root, folder: root, installed: true, family: 'cyt4bb7',
+    cfg: { targetCore: 'dual', autoSyncCppProperties: true }, ...overrides,
+  }).status;
+  assert.equal(inspect({ installed: false }), 'missing');
+  assert.equal(inspect({ engine: 'disabled' }), 'engine');
+  assert.equal(inspect({ engine: 'Tag Parser' }), 'engine');
+  assert.equal(inspect({ folder: path.dirname(root) }), 'nested');
+  assert.equal(inspect(), 'build');
+  write('build-gcc/dual/compile_commands.json', '[]');
+  assert.equal(inspect(), 'properties');
+  const file = write('.vscode/c_cpp_properties.json', '// custom\n{}');
+  assert.equal(inspect(), 'custom');
+  assert.equal(fs.readFileSync(file, 'utf8'), '// custom\n{}');
+  const set = (dir) => fs.writeFileSync(file, JSON.stringify({ configurations: [{
+    name: 'Seekfree-CYT4BB7-GCC', compileCommands: '$' + '{workspaceFolder}/' + dir + '/compile_commands.json',
+  }] }));
+  set('build-gcc');
+  assert.equal(inspect(), 'mismatch');
+  set('build-gcc/dual');
+  assert.equal(inspect(), 'matched');
+  for (const [family, dir] of [['cyt2bl3','build-gcc-cm4'], ['aurix','build-aurix']]) {
+    write(dir + '/compile_commands.json', '[]');
+    set(dir);
+    assert.equal(inspect({ family }), 'matched');
+  }
+});
+
+test('project lookup skips comments, macro examples, calls and prototypes', () => {
+  const { functionPositions } = require('../src/definitions');
+  const src = [
+    '// void demo() {}', '/* demo(a) { } */', 'void demo(void);', '#define demo(a) { a; }',
+    'char *s = "demo() {";', 'if (demo()) {}', 'static int demo (void (*cb)(int))', '{ return 1; }',
+  ].join('\n');
+  assert.deepEqual(functionPositions(src, 'demo'), [{ line: 6, col: 11 }]);
+  assert.deepEqual(functionPositions(src, 'demo.*'), []);
+});
+
+test('project lookup stays within selected sources and considers unsaved edits', async (t) => {
+  const { findFunctions } = require('../src/definitions');
+  const { root, write } = fixture(t);
+  const file = write('A/libraries/driver.c', 'void sensor(void) {}');
+  const other = write('B/libraries/driver.c', 'void sensor(void) {}');
+  write('A/code/ignored.c', 'void sensor(void) {}');
+  const database = write('A/build-aurix/compile_commands.json', JSON.stringify([{ file }, { file }, { file: other }]));
+  const opts = { root: path.join(root, 'A'), database, family: 'aurix', name: 'sensor' };
+  assert.deepEqual(await findFunctions(opts), [{ file, line: 0, col: 5 }]);
+  assert.deepEqual(await findFunctions({ ...opts, openText: () => '\nvoid sensor(void) {}' }), [{ file, line: 1, col: 5 }]);
+});
