@@ -257,3 +257,72 @@ test('TriCore completion uses matching dialect and preserves custom C++ configur
     assert.equal(fs.readFileSync(file, 'utf8'), text);
   }
 });
+
+test('TC264 requires BMHD0, CPU0 entry and a non-overlapping TC26B program image', (t) => {
+  const { write } = fixture(t);
+  const { verifyTc264Hex } = require('../src/hex');
+  const header = Buffer.from('200000a0700059b300000000000000000000000000000000ac96b95d536946a2', 'hex');
+  const check = (rows) => verifyTc264Hex(write('tc264.hex', [...rows, record(1,0,[])].join('\n')));
+  const bank = record(4,0,[0x80,0]);
+  const boot = record(0,0,header);
+  const code = record(0,32,[0x91,0,0,0x28]);
+  const image = [bank, boot, code];
+  check(image);
+  check([bank, code, record(0,16,header.subarray(16)), record(0,0,header.subarray(0,16))]);
+  assert.throws(() => check([bank, code]), /BMHD0/);
+  assert.throws(() => check([bank, boot]), /启动代码/);
+  assert.throws(() => check([...image, record(4,0,[0x80,0x18]), code]), /Flash/);
+  assert.throws(() => check([...image, record(4,0,[0xa0,0]), code]), /重叠/);
+  for (const i of [0, 6, 24, 28]) {
+    const changed = Buffer.from(header);
+    changed[i] ^= 1;
+    assert.throws(() => check([bank, record(0,0,changed), code]), /BMHD0/);
+  }
+});
+
+test('HEX overlaps are rejected beyond vectors and across TriCore cached aliases', (t) => {
+  const { write } = fixture(t);
+  const file = (rows) => write('image.hex', [...rows, record(1,0,[])].join('\n'));
+  const bytes = [1,2,3,4];
+  assert.throws(() => verifyTc387Hex(file([
+    record(4,0,[0x80,0]), record(0,0,bytes), record(4,0,[0xa0,0]), record(0,2,bytes),
+  ])), /重叠/);
+  const vectors = Buffer.alloc(128);
+  vectors.writeUInt32LE(0x08080000);
+  vectors.writeUInt32LE(0x10080081,4);
+  assert.throws(() => verifyArmHex(file([
+    record(4,0,[0x10,8]),record(0,0,vectors),record(0,130,bytes),record(0,128,bytes),
+  ]), { flashStart: 0x10080000, flashEnd: 0x10410000, expectedMsp: 0x08080000 }), /重叠/);
+});
+
+test('build saves only selected inputs including the resolved CYT shared library', async (t) => {
+  const { root, write } = fixture(t);
+  const { saveBuildInputs } = require('../src/project');
+  const selected = path.join(root, 'cars', 'A');
+  const saved = [];
+  const dirty = (name, scheme = 'file') => ({
+    isDirty: true, uri: { scheme, fsPath: write(name) },
+    async save() { this.isDirty = false; saved.push(name); return true; },
+  });
+  const workspace = { textDocuments: [
+    dirty('cars/A/user/main_cm4.c'), dirty('cars/B/user/main_cm4.c'),
+    dirty('cars/A/code/sub/control.h'), dirty('cars/A/code_old/control.h'),
+    dirty('cars/A/iar/project_config/cyt2bl3.ewp'), dirty('cars/A/notes.md'),
+    dirty('cars/libraries/sdk/driver.h'), dirty('libraries/sdk/other.h'),
+    dirty('cars/A/user/untitled.c', 'untitled'), dirty('cars/A/.vscode/settings.json'),
+  ] };
+  assert(await saveBuildInputs(workspace, selected, 'cyt2bl3'));
+  assert.deepEqual(saved, ['cars/A/user/main_cm4.c', 'cars/A/code/sub/control.h',
+    'cars/A/iar/project_config/cyt2bl3.ewp', 'cars/libraries/sdk/driver.h']);
+  assert(workspace.textDocuments[1].isDirty);
+});
+
+test('failed or re-dirtied saves must stop the build', async (t) => {
+  const { root, write } = fixture(t);
+  const { saveBuildInputs } = require('../src/project');
+  const doc = { uri: { scheme: 'file', fsPath: write('.cproject') }, isDirty: true };
+  for (const saved of [false, true]) {
+    doc.save = async () => saved;
+    assert.equal(await saveBuildInputs({ textDocuments: [doc] }, root, 'aurix'), false);
+  }
+});

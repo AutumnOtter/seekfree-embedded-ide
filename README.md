@@ -5,14 +5,15 @@
 
 面向逐飞开源库打造的**极简、免系统环境变量** VS Code 嵌入式开发插件，让你彻底摆脱商业 IDE 许可证限制，在 VS Code 内完成一键编译、下载与 CYT 系列单步调试。
 
-## 0.5.0 体验版
+## 0.5.1 体验版
 
 支持逐飞 **TC387、TC264、CYT4BB7、CYT2BL3** 工程的 GCC 编译。保留插件 ID、F7 和 F8。旧版教程中的路径仅为示例，无需迁移现有工具或修改系统 PATH。
 
 - 在 VS Code 打开例程或上级目录。状态栏显示当前芯片和例程。单击例程名可以固定目标，切换编辑器不会改变编译和下载对象。选「自动跟随编辑器」解除固定。
 - 多例程且无活动源码时，先选择目标。CYT4BB7 可切换 CM7_0、CM7_1 或双核，CYT2BL3 自动选 CM4。AURIX 按 .cproject 和 iLLD 识别，缺失或冲突时停止构建。
 - 打开活动栏的 **Seekfree**，在「工作区例程」中单击例程即可固定目标。侧边栏显示本次编译数量、跨例程复用数量及错误位置。CYT 显示各核的 Flash 和 RAM 用量估算，AURIX 显示 HEX 文件名。「工具链检查」仅检查本机文件，「检测下载器」会尝试连接硬件。
-- 首次升级会重新编译。后续编译检查 GCC 依赖、链接脚本和库文件。失败或取消后保留已成功的编译单元，修复后重新检查变动并重新链接。工具、编译参数或源文件列表改变时可能触发全量重编。
+- 编译或下载前只保存当前例程的 `user`、`code`、所用 `libraries` 目录和适用的芯片工程文件。共享库中的未保存改动也会保存。其他例程的独立文件保持原状。保存失败或目标改变时，本次操作停止。
+- 升级后若构建签名变化会重新编译。后续编译检查 GCC 依赖、链接脚本和库文件。失败或取消后保留已成功的编译单元，修复后重新检查变动并重新链接。工具、编译参数或源文件列表改变时可能触发全量重编。
 - 同一窗口内最多使用 48 MiB 的 SDK 目标文件缓存预算。只复用此前由该插件编译、芯片和参数匹配、依赖内容相同的 SDK 文件。全量重编会跳过缓存读取。若修改过工具链内部文件或自定义包含路径，可关闭 `seekfree.reuseSdk` 并执行全量重编。
 - 中文输出优先按 UTF-8 解码，失败时尝试 GB18030。侧边栏推测当前工程内不超过 2 MiB 的 C、H、S 文件编码。若注释乱码，单击「源码编码」，选择「通过编码重新打开」和 GBK。插件不会将源码另存或改写全局编码。
 - 编译时生成 `compile_commands.json`。双核模式额外生成 `build-gcc/dual/compile_commands.json`，共用文件优先 CM7_0，独有文件使用各自的宏。启用自动同步时仅创建或更新同名的单一 Seekfree 配置，跳过自定义名称、多配置或带注释的文件。使用 C/C++ 扩展时，建议直接打开例程根目录，或分别将各例程添加为工作区文件夹。
@@ -20,7 +21,7 @@
 
 ### 逐飞例程验证
 
-下表汇总 0.4.0 和 0.5.0 的本机测试。各版本的具体范围见 [验证记录](VALIDATION.md)。
+下表汇总 0.4.0 至 0.5.1 的本机测试。各版本的具体范围见 [验证记录](VALIDATION.md)。
 
 | 目标 | 本机测试例程 | 输出路径 |
 | --- | --- | --- |
@@ -30,6 +31,8 @@
 | CYT2BL3 | E01 GPIO、E8_05 MT9V03X + IPS200 | `build-gcc-cm4/cyt2bl3_cm4.hex` |
 
 TC264 和 TC387 的 GCC 兼容副本会转换逐飞常用 RAM 分区指令。因此即使原始源码未改，固件也可能与 0.3.4 不同。TC264 E01 的 led_state 和 delay_time 已在映射文件中核对到 CPU0 DSRAM。
+
+四个目标的 HEX 均检查数据记录校验和、结束记录和地址重叠。TC264 按当前 TC26B 链接脚本的程序 Flash 范围检查，要求完整的 BMHD0、启动标识、校验字段与反码配对、偏移 0x20 处存在入口数据。自定义启动布局可能被拒绝。该检查不重算 BMHD CRC。
 
 TC387 使用 TC38A GNU 链接脚本和 `-mcpu=tc38xx`，下载用的 HEX 排除 BMHD/UCB，仅接受程序 Flash 地址。需已有可启动的引导配置。E12 中断服务核以 isr_config.h 的实际宏为准。兼容常见 cpuN_dsram、cpuN_psram 声明，优化器仍可能移除未使用的变量或空延时循环。
 
@@ -80,7 +83,7 @@ CYT2BL3 使用随例程提供的 `iar/project_config/cyt2bl3.ewp` 选择库源�
 
 1. **拉取并安装插件**
    - 将仓库克隆到一个干净的便携目录（例如 `D:\Seekfree_Tools\seekfree-embedded-ide`，或询问我希望存放的路径）。
-   - 在仓库根目录执行 `node scripts/package-vsix.cjs` 打包生成 `.vsix`（零 npm 依赖，只需本机有 Node.js），再执行 `code --install-extension seekfree-cyt4bb7-ide-0.5.0.vsix --force` 安装到 VS Code，并用 `code --list-extensions --show-versions` 确认安装成功。
+   - 在仓库根目录执行 `node scripts/package-vsix.cjs` 打包生成 `.vsix`（零 npm 依赖，只需本机有 Node.js），再执行 `code --install-extension seekfree-cyt4bb7-ide-0.5.1.vsix --force` 安装到 VS Code，并用 `code --list-extensions --show-versions` 确认安装成功。
 
 2. **配置对应芯片的工具链（免系统环境变量）**
    - **如果我要开发 CYT2BL3**，需要包含 ARM GCC、GDB 和英飞凌 OpenOCD（带 target/traveo2_be_4m.cfg）的 ArmTools，工程保留逐飞原有的 iar 与 libraries 目录。无需 CYT4BB7 的引导文件。
@@ -120,13 +123,13 @@ CYT2BL3 使用随例程提供的 `iar/project_config/cyt2bl3.ewp` 选择库源�
   - 图形界面：左侧「扩展 (Extensions)」面板右上角 `...` → **从 VSIX 安装 (Install from VSIX...)** → 选中 `.vsix` 文件；
   - 或命令行执行：
     ```powershell
-    code --install-extension seekfree-cyt4bb7-ide-0.5.0.vsix --force
+    code --install-extension seekfree-cyt4bb7-ide-0.5.1.vsix --force
     ```
 - **方式 B（从源码一键打包安装，零 npm 依赖）**：
   克隆仓库后双击 `install-to-vscode.bat`，或在终端执行：
   ```powershell
   node scripts/package-vsix.cjs
-  code --install-extension seekfree-cyt4bb7-ide-0.5.0.vsix --force
+  code --install-extension seekfree-cyt4bb7-ide-0.5.1.vsix --force
   ```
 安装完成后在 VS Code 中执行 `Ctrl+Shift+P` → `Reload Window`。
 

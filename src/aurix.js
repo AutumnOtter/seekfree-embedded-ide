@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { parseGccLine } = require('./diagnostics');
-const { verifyTc387Hex } = require('./hex');
+const { verifyTc264Hex, verifyTc387Hex } = require('./hex');
 const { planBuild } = require('./buildCache');
 const { CancelledError, spawnAsync: spawnSimple, syncCppProperties } = require('./runner');
 
@@ -516,6 +516,7 @@ void isr (void)
     }
 
   }
+  if (variant === 'TC26B') verifyTc264Hex(hexAbs);
   if (variant === 'TC38A') verifyTc387Hex(hexAbs);
   cache.commit();
 

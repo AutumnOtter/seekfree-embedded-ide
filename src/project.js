@@ -140,7 +140,41 @@ function getProjectLabel(projectRoot) {
   return path.basename(projectRoot);
 }
 
+function resolveLibrariesPrefix(projectRoot) {
+  const candidates = ['libraries', '../libraries', '../../libraries', '../../../libraries', '../../../../libraries'];
+  for (const rel of candidates) {
+    const abs = path.resolve(projectRoot, rel);
+    if (fs.existsSync(path.join(abs, 'zf_common')) || fs.existsSync(path.join(abs, 'sdk'))) {
+      return rel;
+    }
+  }
+  return '../libraries';
+}
+
+// F7/F8 must not silently save another project or unrelated editor tabs.
+async function saveBuildInputs(workspace, projectRoot, family) {
+  const inputs = ['user', 'code', family === 'aurix' ? 'libraries' : resolveLibrariesPrefix(projectRoot)]
+    .map((dir) => path.resolve(projectRoot, dir));
+  const config = family === 'aurix' ? ['.cproject', 'Lcf_Gnuc_Tricore_Tc.lsl']
+    : family === 'cyt2bl3' ? ['iar/project_config/cyt2bl3.ewp'] : [];
+  const pending = () => workspace.textDocuments.filter((doc) => {
+    if (!doc.isDirty || doc.uri.scheme !== 'file') return false;
+    const file = doc.uri.fsPath;
+    if (config.some((name) => !path.relative(path.join(projectRoot, name), file))) return true;
+    return inputs.some((dir) => {
+      const rel = path.relative(dir, file);
+      return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+    });
+  });
+  for (const doc of pending()) {
+    if (doc.isDirty && !await doc.save()) return false;
+  }
+  return !pending().length;
+}
+
 module.exports = {
+  resolveLibrariesPrefix,
+  saveBuildInputs,
   selectRoot,
   getProjectFamily,
   isSeekfreeProjectRoot,

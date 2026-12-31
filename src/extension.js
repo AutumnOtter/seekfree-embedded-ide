@@ -9,6 +9,7 @@ const {
 } = require('./toolchain');
 const {
   getProjectFamily,
+  saveBuildInputs,
   selectRoot,
   discoverWorkspaceProjects,
   getProjectLabel,
@@ -381,12 +382,22 @@ function activate(context) {
       }
     }
 
-    if (idleLabel !== '检测' && !await vscode.workspace.saveAll(false)) {
-      vscode.window.showErrorMessage('文件未能全部保存，本次操作已停止。');
-      return;
+    const originalChip = chipName(projectRoot);
+    if (idleLabel !== '检测') {
+      try {
+        if (!await saveBuildInputs(vscode.workspace, projectRoot, family)) {
+          vscode.window.showErrorMessage('当前工程或依赖库有文件未能保存，本次操作已停止。');
+          return;
+        }
+      } catch (err) {
+        vscode.window.showErrorMessage('保存工程文件失败，本次操作已停止。' + err.message);
+        return;
+      }
     }
-    if (projectRoot !== activeProjectRoot || family !== getProjectFamily(projectRoot)) {
-      vscode.window.showWarningMessage('当前例程已变更，请确认目标后重试。');
+    if (projectRoot !== activeProjectRoot || family !== getProjectFamily(projectRoot) ||
+        originalChip !== chipName(projectRoot) ||
+        (family === 'cyt4bb7' && cfg.targetCore !== getConfig().targetCore)) {
+      vscode.window.showWarningMessage('当前例程、芯片或目标核已变更，请确认目标后重试。');
       return;
     }
     if (resetTimer) {

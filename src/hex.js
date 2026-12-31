@@ -8,6 +8,7 @@ function inspectHex(file, visit) {
   let bank = 0;
   let eof = false;
   let high = 0;
+  const ranges = [];
   for (const line of fs.readFileSync(file, 'utf8').trim().split(/\r?\n/)) {
     const record = Buffer.from(line.slice(1), 'hex');
     if (eof || !/^:(?:[\da-f]{2})+$/i.test(line) || record.length !== record[0] + 5 ||
@@ -18,7 +19,11 @@ function inspectHex(file, visit) {
     const off = record.readUInt16BE(1);
     const type = record[3];
     if (type === 0 && len && off + len <= 65536) {
-      visit(bank + off, record.subarray(4, -1));
+      // TriCore cached/uncached aliases can refer to the same physical bytes.
+      const start = visit(bank + off, record.subarray(4, -1)) ?? (bank + off);
+      const last = ranges[ranges.length - 1];
+      if (last && last.end === start) last.end += len;
+      else ranges.push({ start, end: start + len });
       high = Math.max(high, bank + off + len);
     } else if (type === 4 && !off && len === 2) {
       bank = record.readUInt16BE(4) * 65536;
@@ -29,6 +34,10 @@ function inspectHex(file, visit) {
     }
   }
   if (!eof || !high) throw new Error('HEX 为空或缺少结束记录');
+  ranges.sort((a, b) => a.start - b.start);
+  for (let i = 1; i < ranges.length; i++) {
+    if (ranges[i].start < ranges[i - 1].end) throw new Error('HEX 数据地址重叠，已停止。');
+  }
   return high;
 }
 
@@ -58,6 +67,29 @@ function verifyArmHex(file, { flashStart, flashEnd, expectedMsp, label }) {
   return high;
 }
 
+// Seekfree TC264 / ADS TC26B: pfls0 and pfls0_nc are aliases for 0x180000 bytes.
+// Confirm that the complete BMHD0 and the start of its target code are present.
+function verifyTc264Hex(file) {
+  const header = Buffer.alloc(32);
+  let headerBytes = 0;
+  let entryBytes = 0;
+  inspectHex(file, (addr, data) => {
+    const offset = addr - (addr >= 0xa0000000 ? 0xa0000000 : 0x80000000);
+    if (offset < 0 || offset + data.length > 0x180000) {
+      throw new Error('TC264 HEX 含程序 Flash 以外的数据，已停止。');
+    }
+    if (offset < 32) headerBytes += data.copy(header, offset);
+    entryBytes += Math.max(0, Math.min(36, offset + data.length) - Math.max(32, offset));
+    return offset;
+  });
+  if (headerBytes !== 32 || header.readUInt16LE(6) !== 0xb359 ||
+      ![0xa0000020, 0x80000020].includes(header.readUInt32LE(0)) ||
+      header.readUInt32LE(24) + header.readUInt32LE(28) !== 0xffffffff) {
+    throw new Error('TC264 BMHD0 不符合逐飞默认启动布局，请核对启动头和链接脚本。');
+  }
+  if (entryBytes !== 4) throw new Error('TC264 HEX 缺少 CPU0 启动代码');
+}
+
 function verifyTc387Hex(file) {
   // TC38A GNU linker script: PFlash 3 + 3 + 3 + 1 MiB, cached and uncached.
   // Reject UCB, data flash and RAM even if the flasher ignores -ucb off.
@@ -68,8 +100,9 @@ function verifyTc387Hex(file) {
       throw new Error('TC387 HEX 含程序 Flash 以外的数据，已停止。');
     }
     if (offset === 0) startup = true;
+    return offset;
   });
   if (!startup) throw new Error('TC387 HEX 缺少 CPU0 启动代码');
 }
 
-module.exports = { verifyArmHex, verifyTc387Hex };
+module.exports = { verifyArmHex, verifyTc264Hex, verifyTc387Hex };

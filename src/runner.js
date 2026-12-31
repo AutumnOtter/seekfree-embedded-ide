@@ -239,16 +239,7 @@ function writeIfChanged(filePath, content) {
   fs.writeFileSync(filePath, content, 'utf8');
 }
 
-function resolveLibrariesPrefix(projectRoot) {
-  const candidates = ['libraries', '../libraries', '../../libraries', '../../../libraries', '../../../../libraries'];
-  for (const rel of candidates) {
-    const abs = path.resolve(projectRoot, rel);
-    if (fs.existsSync(path.join(abs, 'zf_common')) || fs.existsSync(path.join(abs, 'sdk'))) {
-      return rel;
-    }
-  }
-  return '../libraries';
-}
+const { resolveLibrariesPrefix } = require('./project');
 
 function rewriteLibPath(p, libPrefix) {
   if (p.startsWith('../libraries/')) {

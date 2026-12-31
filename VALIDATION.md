@@ -1,3 +1,40 @@
+# Seekfree Embedded IDE 0.5.1 验证记录
+
+2026-12-31 · Windows · 独立 VS Code 扩展宿主 · 5 个逐飞例程副本
+
+## 结果
+
+VSIX 的 SHA-256 为 `2ae6f2bf0acbb1cfd61fa28475c65d817dec2c2719735c8e338096b7dc16e857`。比对了清单、README 和全部 13 个源码及图标文件。以下数据来自该包解压后在新的独立工作区内连续构建，统计包含命令调度，单次结果仅供参考。
+
+| 例程 | 编译 / 总数 | 首次构建 | 未修改复编 |
+| --- | ---: | ---: | ---: |
+| TC387 GPIO | 228 / 228 | 42.970 s | 91 ms |
+| TC387 UART | 127 / 228 | 23.502 s | 91 ms |
+| TC264 GPIO | 214 / 214 | 25.088 s | 79 ms |
+| CYT4BB7 IPC 双核 | 233 / 233 | 28.022 s | 198 ms |
+| CYT2BL3 MT9V03X + IPS200 | 96 / 96 | 7.634 s | 83 ms |
+
+- 核对 6 对非空 ELF / HEX、目标芯片、编译数据库和双核入口宏。TC387 UART 复用 101 个 SDK 文件，HEX 与 0.5.0 的全量重编结果逐字节一致。
+- 同时编辑 TC387、TC264 的测试头文件，固定 TC387 后编译。TC387 改动已保存，TC264 文件仍为未保存状态，磁盘原文不变。另测 TC387 错误跳转至原文件第 140 行，恢复后仅重编一个文件。
+- 18 项 Node 测试通过，涵盖保存失败、共享库选择、TC264 启动头和入口缺失、越界、乱序、地址别名及向量表外数据重叠等场景。TC264 仅检查逐飞默认布局和校验字段配对，未重算启动头 CRC。
+- 全程未连接开发板。尚未验证 F8、启动和断点，其他实板注意事项见下方历史记录。
+
+## 在隔离 VS Code 中复测
+
+运行 `npm test` 可执行不需要开发板或编译器的 Node 测试。另有 `test/vscode.cjs` 用于配好本机工具链后的四平台回归，需事先准备逐飞例程副本。脚本通过 VS Code 打开侧边栏、按编辑器检查目标、执行编译并核对第二次构建跳过编译和链接。任一平台缺失或断言失败都会导致测试失败。测试只调用 F7 对应的构建命令，不下载固件。
+
+将四种目标各至少一份完整例程副本直接添加为多根工作区文件夹。CYT4BB7 使用带两个入口的双核工程。把工作区的 `seekfree.targetCore` 设为 `dual`，按需指定 `seekfree.toolchainRoot` 和 `seekfree.aurixStudioRoot`，保存为 `examples.code-workspace`。构建会在副本中生成编译产物和 C/C++ 配置。建议将工作区保存在仓库外。以下 PowerShell 命令在仓库根目录执行，最后一项换成测试工作区路径。
+
+```powershell
+$profileDir = Join-Path $env:TEMP ("seekfree-test-" + [guid]::NewGuid())
+code --new-window --wait --disable-extensions --disable-updates `
+  --user-data-dir "$profileDir/user" --extensions-dir "$profileDir/extensions" `
+  --extensionDevelopmentPath "$PWD" --extensionTestsPath "$PWD/test/vscode.cjs" `
+  "D:/examples/examples.code-workspace"
+```
+
+---
+
 # Seekfree Embedded IDE 0.5.0 验证记录
 
 2026-12-29 至 2026-12-30 · Windows · VS Code 1.151.1 · 逐飞例程副本
