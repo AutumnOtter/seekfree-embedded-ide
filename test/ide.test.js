@@ -379,3 +379,24 @@ test('project lookup stays within selected sources and considers unsaved edits',
   assert.deepEqual(await findFunctions(opts), [{ file, line: 0, col: 5 }]);
   assert.deepEqual(await findFunctions({ ...opts, openText: () => '\nvoid sensor(void) {}' }), [{ file, line: 1, col: 5 }]);
 });
+
+test('editor include paths follow optional SDK folders without changing compiler inputs', (t) => {
+  const { root, write } = fixture(t);
+  const { syncCppProperties } = require('../src/runner');
+  const optional = 'libraries/sdk/tviibh4m/src/mw';
+  const absolute = path.join(root, 'sdk absolute');
+  const includes = Object.freeze(['user', optional, 'user/main_cm4.c', absolute]);
+  write('user/main_cm4.c');
+  write('sdk absolute/api.h');
+  const getPaths = () => {
+    syncCppProperties(root, { gccExe: 'gcc' }, includes, [], 'CYT2BL3', 'build-gcc-cm4');
+    return JSON.parse(fs.readFileSync(path.join(root, '.vscode/c_cpp_properties.json'), 'utf8'))
+      .configurations[0].includePath;
+  };
+  const prefix = '$' + '{workspaceFolder}/';
+  const abs = absolute.replaceAll('\\', '/');
+  assert.deepEqual(getPaths(), [prefix + 'user', abs]);
+  write(optional + '/api.h');
+  assert.deepEqual(getPaths(), [prefix + 'user', prefix + optional, abs]);
+  assert.equal(includes.length, 4);
+});

@@ -260,6 +260,15 @@ function syncCppProperties(projectRoot, toolchain, incDirs, defs, chip, buildRel
       current = JSON.parse(fs.readFileSync(propsPath, 'utf8'));
       if (current.configurations?.length !== 1 || current.configurations[0].name !== name) return;
     }
+    // Optional SDK folders vary by release. Filter only the editor's fallback
+    // search path, leaving GCC and compile_commands.json unchanged.
+    const includeDirs = incDirs.filter((dir) => {
+      try {
+        return fs.statSync(path.resolve(projectRoot, dir)).isDirectory();
+      } catch (err) {
+        return err.code !== 'ENOENT' && err.code !== 'ENOTDIR';
+      }
+    });
     const content = JSON.stringify(
       {
         ...current,
@@ -267,7 +276,7 @@ function syncCppProperties(projectRoot, toolchain, incDirs, defs, chip, buildRel
           {
             ...current?.configurations[0],
             name,
-            includePath: incDirs.map((d) =>
+            includePath: includeDirs.map((d) =>
               path.isAbsolute(d) ? d.replaceAll('\\', '/') : '${workspaceFolder}/' + d.replaceAll('\\', '/')
             ),
             defines: aurix ? defs : [...defs, '__no_init='],

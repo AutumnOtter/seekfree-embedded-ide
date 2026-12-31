@@ -2,7 +2,7 @@
   "name": "seekfree-cyt4bb7-ide",
   "displayName": "Seekfree Embedded IDE (TC387 / TC264 / CYT4BB7 / CYT2BL3)",
   "description": "逐飞例程自动识别、GCC 增量编译与下载，支持 TC387、TC264、CYT4BB7 和 CYT2BL3。",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "publisher": "seekfree-local",
   "license": "MIT",
   "engines": {
