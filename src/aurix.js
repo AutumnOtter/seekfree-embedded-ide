@@ -198,6 +198,7 @@ function translateSections(text, variant) {
 
 async function runAurixBuild({
   projectRoot,
+  debugBuild = false,
   aurixToolchain,
   concurrency = 6,
   forceRebuild = false,
@@ -218,7 +219,12 @@ async function runAurixBuild({
   onLog(`工程目录: ${projectRoot}`);
   onLog(`工具目录: ${aurixToolchain.root} (${aurixToolchain.source})`);
 
-  const buildRel = 'build-aurix';
+  // Debug symbols must resolve to this checkout, even with an identical SDK elsewhere.
+  if (debugBuild) {
+    reuseSdk = false;
+    onLog('[调试构建] -Og -g3，保留工程路径，仅生成文件，不连接开发板。');
+  }
+  const buildRel = debugBuild ? 'build-aurix/debug' : 'build-aurix';
   const buildAbs = path.join(projectRoot, buildRel);
   fs.mkdirSync(buildAbs, { recursive: true });
 
@@ -325,7 +331,7 @@ void isr (void)
     archFlag,
     '-D__HIGHTEC__',
     '-std=gnu99',
-    '-O2',
+    debugBuild ? '-Og' : '-O2',
     '-g3',
     '-fno-common',
     '-ffunction-sections',
@@ -346,7 +352,7 @@ void isr (void)
     arguments: [aurixToolchain.gccExe, ...opts, '-c', src, '-o', objs[i]],
   })));
   if (!fs.existsSync(dbFile) || fs.readFileSync(dbFile, 'utf8') !== db) fs.writeFileSync(dbFile, db);
-  if (autoSyncCppProperties) {
+  if (autoSyncCppProperties && !debugBuild) {
     syncCppProperties(projectRoot, aurixToolchain, incDirs, ['__HIGHTEC__'], label, buildRel);
   }
   const env = {
@@ -409,6 +415,12 @@ void isr (void)
                 .replace(/0x00000000u,(\s*\/\*\s*STADBM)/gi, '0xa0000020u,$1')
                 .replace(/0x791eb864u/gi, '0x5db996acu')
                 .replace(/0x86e1479bu/gi, '0xa2466953u');
+            }
+            // The pragma/BMHD translation keeps line counts intact. Attribute
+            // the translated code to its original source in the DWARF line table.
+            if (debugBuild) {
+              const directive = '#line 1 ' + JSON.stringify(src.replaceAll('\\', '/')) + '\n';
+              patched = Buffer.from(directive, 'utf8').toString('latin1') + patched;
             }
             fs.writeFileSync(path.join(projectRoot, compatRel), patched, 'latin1');
             compileSrc = compatRel;
@@ -524,7 +536,9 @@ void isr (void)
   report(100, `${label} 编译完成 (${hexKB} KB HEX)`);
   onLog(`[100%] AURIX ${label} 编译完成: ${stem}.hex (${hexKB} KB)`);
 
+  if (debugBuild) onLog('[调试 ELF] ' + elfAbs);
   return {
+    debugBuild,
     cpu,
     label,
     hexRel: `${stem}.hex`,

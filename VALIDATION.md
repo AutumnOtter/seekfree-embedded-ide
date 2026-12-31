@@ -1,3 +1,15 @@
+# Seekfree Embedded IDE 0.5.4 验证记录
+
+2027-01-01 · Windows · VS Code 隔离扩展宿主 · AURIX Development Studio 1.10.28
+
+- 24 项 Node 测试通过。工具链检查在本机找到了 DAS64、tas_server.exe 和 ADS 内置的 winIDEA。这个检查只读取文件，不验证探针、服务运行状态或授权。
+- 加载解包后的 VSIX，逐飞 TC387 GPIO、TC387 UART、TC264 GPIO、CYT4BB7 双核 IPC、CYT2BL3 摄像头五个例程的普通构建及重复构建全部通过。
+- 三个 AURIX 例程均通过调试构建。用 TriCore nm 和 addr2line 检查 core0_main，全部映射到各自的 user/cpu0_main.c。GPIO 例程中 TC264 对应第 71 行，TC387 对应第 73 行。再次生成调试 ELF 时编译 0 个文件并跳过链接，普通 ELF、HEX 和已有的 C/C++ 配置逐字节不变。
+- 未连接、烧录或复位开发板。未验证实板断点、单步和变量读取。AURIX 的 VS Code F5 调试仍未接入。
+- VSIX 的 SHA-256 为 `b4704affcc817fa2983ed9434991d4377a475f893fb8524c92896e6fa7d2dbb8`。
+
+---
+
 # Seekfree Embedded IDE 0.5.3 验证记录
 
 2026-12-31 · VS Code 1.151.1 · Microsoft C/C++ 1.33.1

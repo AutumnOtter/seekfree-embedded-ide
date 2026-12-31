@@ -24,6 +24,7 @@ const {
 const { createDashboard, toolReport, completionStatus } = require('./dashboard');
 const { findFunctions } = require('./definitions');
 const { explain } = require('./diagnostics');
+const { miniWigglerReport } = require('./aurixDebug');
 const { generateDebugConfigs } = require('./debug');
 const {
   resolveAurixToolchain,
@@ -586,6 +587,25 @@ function activate(context) {
       output.show(true);
       return lines;
     }),
+    vscode.commands.registerCommand('seekfree.aurixDebugBuild', () => {
+      refreshState();
+      if (activeProjectFamily !== 'aurix') {
+        return vscode.window.showWarningMessage('请先选择 TC264 或 TC387 例程。CYT 工程请使用 Cortex-Debug 配置。');
+      }
+      return executeWithProgress({
+        title: '生成 AURIX 调试 ELF',
+        statusItem: buildItem,
+        idleLabel: '调试构建',
+        action: ({ projectRoot, aurixToolchain, cfg, cancelToken, onProgress, onLog }) => {
+          if (!aurixToolchain) throw new Error('当前例程已改变，请重新选择 AURIX 目标。');
+          for (const line of miniWigglerReport(aurixToolchain.root)) onLog(line);
+          return runAurixBuild({
+            projectRoot, aurixToolchain, debugBuild: true,
+            concurrency: cfg.buildConcurrency, cancelToken, onProgress, onLog,
+          });
+        },
+      });
+    }),
     vscode.commands.registerCommand('seekfree.build', () =>
       executeWithProgress({
         title: '编译',
@@ -787,7 +807,7 @@ function activate(context) {
       const projectRoot = await ensureProjectInteractive();
       if (!projectRoot) return;
       if (getProjectFamily(projectRoot) === 'aurix') {
-        vscode.window.showWarningMessage('Cortex-Debug 仅适用于 CYT 系列。');
+        vscode.window.showWarningMessage('Cortex-Debug 仅适用于 CYT 系列。AURIX 请在侧边栏选择「生成调试 ELF」。');
         return;
       }
       const toolchain = await ensureToolchainInteractive();

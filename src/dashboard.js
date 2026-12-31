@@ -4,6 +4,7 @@ const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
 const { inspectCompletion } = require('./completion');
+const { miniWigglerReport } = require('./aurixDebug');
 const { decode } = require('./diagnostics');
 const { formatKB } = require('./runner');
 const { detectAurixCpu, findBundledGnucLsl } = require('./aurix');
@@ -59,6 +60,10 @@ function resultRows(last) {
           max ? '▰'.repeat(n) + '▱'.repeat(8 - n) + ' ' + pct.toFixed(1) + '%' : '',
           'showOutput', prefix + label + (max ? ' / ' + formatKB(max) : '')));
       }
+    } else if (part.debugBuild && part.elfPath) {
+      const elf = item('定位调试 ELF', 'file-binary', path.basename(part.elfPath), null, part.elfPath);
+      elf.command = { command: 'revealFileInOS', title: elf.label, arguments: [vscode.Uri.file(part.elfPath)] };
+      rows.push(elf);
     } else if (part.hexPath) {
       rows.push(item(path.basename(part.hexPath), 'file-binary', '', 'showOutput', part.hexPath));
     }
@@ -78,6 +83,7 @@ function toolReport({ root, family, tool, cfg, chip }) {
   const tc = family === 'aurix';
   const setting = tc ? 'aurixStudioRoot' : 'toolchainRoot';
   const lines = ['[离线检查] ' + chip + ' · ' + root, 'seekfree.' + setting + ' = ' + (cfg[setting] || '自动查找')];
+  if (tc) lines.push(...miniWigglerReport(tool?.root));
   if (!tool) {
     lines.push('未找到可用工具链，请点击“选择工具目录”。', tc
       ? '请选择含 tools/Compilers/tricore-gcc* 的 AURIX Studio 安装目录。'
@@ -138,7 +144,9 @@ function createDashboard(context, state, pin, buildFlash) {
         item('全量重编', 'refresh', '', 'rebuild'),
         item('下载并校验…', 'cloud-download', 'F8', 'confirmFlash', root, root, core),
         item('检测下载器', 'plug', '', 'check'),
-        ...(!core ? [] : [item('生成调试配置', 'debug-alt', '', 'setupDebug')]),
+        core ? item('生成调试配置', 'debug-alt', '', 'setupDebug')
+          : item('生成调试 ELF', 'debug-alt', 'miniWiggler', 'aurixDebugBuild',
+            '独立构建 -Og -g3，不连接开发板。实际调试需在 ADS 或兼容的外部调试器中启动。'),
       ]), ...resultRows(history.get(key(root, core))));
     } else {
       result.push(item('选择逐飞例程', 'folder-opened', '', 'selectProject'));

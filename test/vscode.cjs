@@ -1,7 +1,8 @@
 'use strict';
 
 // Run with --extensionTestsPath in an isolated workspace of example copies.
-// Only the same build command as F7 is used. No hardware or download commands.
+// Ordinary and debug builds only. No hardware or download commands.
+const { execFileSync } = require('node:child_process');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -47,6 +48,28 @@ exports.run = async () => {
     for (const part of parts(next)) {
       assert.equal(part.stats.compiled, 0, root);
       assert.equal(part.stats.linked, false, root);
+    }
+    assert.equal(report.some((line) => line.includes('[DAP miniWiggler]')), family === 'aurix');
+    if (family === 'aurix') {
+      const original = [result.elfPath, result.hexPath, path.join(root, '.vscode', 'c_cpp_properties.json')]
+        .filter((file) => fs.existsSync(file)).map((file) => [file, fs.readFileSync(file)]);
+      const debug = await exec('aurixDebugBuild');
+      assert(debug?.debugBuild && debug.label === target, root);
+      const dir = path.join(root, 'build-aurix', 'debug');
+      assert.equal(path.dirname(debug.elfPath), dir);
+      const [unit] = JSON.parse(fs.readFileSync(path.join(dir, 'compile_commands.json'), 'utf8'));
+      assert(unit.arguments.includes('-Og') && unit.arguments.includes('-g3'));
+      const tool = (name, args) => execFileSync(path.join(path.dirname(unit.arguments[0]),
+        'tricore-elf-' + name + '.exe'), args, { encoding: 'utf8', windowsHide: true, maxBuffer: 20000000 });
+      const entryPoint = tool('nm', [debug.elfPath]).match(/^([\da-f]+) T core0_main\s*$/im);
+      assert(entryPoint, '找不到 core0_main ' + root);
+      const line = tool('addr2line', ['-e', debug.elfPath, entryPoint[1]]).trim();
+      assert.match(line, /:[1-9]\d*$/);
+      assert.equal(path.relative(source, path.resolve(root, line.replace(/:\d+$/, ''))), '', line);
+      const again = await exec('aurixDebugBuild');
+      assert.equal(again.stats.compiled, 0);
+      assert.equal(again.stats.linked, false);
+      for (const [file, bytes] of original) assert(fs.readFileSync(file).equals(bytes), file);
     }
     seen.add(target);
     console.log('PASS', target, path.basename(root));

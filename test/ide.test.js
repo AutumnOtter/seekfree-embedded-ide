@@ -400,3 +400,33 @@ test('editor include paths follow optional SDK folders without changing compiler
   assert.deepEqual(getPaths(), [prefix + 'user', prefix + optional, abs]);
   assert.equal(includes.length, 4);
 });
+
+test('AURIX offline check reports missing and partially installed miniWiggler tools', (t) => {
+  const { inspectMiniWiggler } = require('../src/aurixDebug');
+  const { root, write } = fixture(t);
+  const ads = path.join(root, 'ads');
+  const env = { ProgramFiles: root };
+  const empty = { das: null, server: null, winIDEA: null };
+  assert.deepEqual(inspectMiniWiggler(ads, env), empty);
+  const das = path.join(root, 'DAS64');
+  write('DAS64/clients/das_api.dll');
+  assert.deepEqual(inspectMiniWiggler(ads, env), { ...empty, das });
+  const server = write('DAS64/servers/tas_server.exe');
+  const winIDEA = write('ads/winIDEA/winIDEA.exe');
+  assert.deepEqual(inspectMiniWiggler(ads, env), { das, server, winIDEA });
+  assert.deepEqual(inspectMiniWiggler(undefined, { DAS64_HOME: das }), { ...empty, das, server });
+});
+
+test('debug commands are scoped to separate VS Code project families', () => {
+  const { commands, menus } = require('../package.json').contributes;
+  for (const menu of [commands, menus.commandPalette, menus['editor/title']]) {
+    const condition = (id) => {
+      const entry = menu.find((row) => row.command === 'seekfree.' + id);
+      return entry.when || entry.enablement;
+    };
+    assert.match(condition('aurixDebugBuild'), /seekfree.family == 'aurix'/);
+    assert.doesNotMatch(condition('aurixDebugBuild'), /cyt/);
+    assert.doesNotMatch(condition('setupDebug'), /aurix/);
+    assert.match(condition('setupDebug'), /cyt4bb7.*cyt2bl3/);
+  }
+});

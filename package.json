@@ -2,7 +2,7 @@
   "name": "seekfree-cyt4bb7-ide",
   "displayName": "Seekfree Embedded IDE (TC387 / TC264 / CYT4BB7 / CYT2BL3)",
   "description": "逐飞例程自动识别、GCC 增量编译与下载，支持 TC387、TC264、CYT4BB7 和 CYT2BL3。",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "publisher": "seekfree-local",
   "license": "MIT",
   "engines": {
@@ -84,6 +84,13 @@
         "enablement": "(seekfree.family == 'cyt4bb7' || seekfree.family == 'cyt2bl3')"
       },
       {
+        "command": "seekfree.aurixDebugBuild",
+        "title": "生成 AURIX 调试 ELF（DAP miniWiggler）",
+        "category": "Seekfree",
+        "icon": "$(debug-alt)",
+        "enablement": "seekfree.family == 'aurix'"
+      },
+      {
         "command": "seekfree.installCm0BootAndFlash",
         "title": "写入 cm0_boot 引导并下载 (启动 CM7_0)",
         "category": "Seekfree",
@@ -136,6 +143,11 @@
           "command": "seekfree.setupDebug",
           "when": "(seekfree.family == 'cyt4bb7' || seekfree.family == 'cyt2bl3') && seekfree.hasProject && (resourceExtname == '.c' || resourceExtname == '.h' || resourceExtname == '.s' || resourceExtname == '.S' || resourceExtname == '.ld')",
           "group": "navigation@3"
+        },
+        {
+          "command": "seekfree.aurixDebugBuild",
+          "when": "seekfree.family == 'aurix' && seekfree.hasProject && (resourceExtname == '.c' || resourceExtname == '.h' || resourceExtname == '.s' || resourceExtname == '.S' || resourceExtname == '.ld')",
+          "group": "navigation@3"
         }
       ],
       "commandPalette": [
@@ -154,6 +166,10 @@
         {
           "command": "seekfree.restoreAndFlash",
           "when": "seekfree.family == 'cyt4bb7'"
+        },
+        {
+          "command": "seekfree.aurixDebugBuild",
+          "when": "seekfree.family == 'aurix'"
         }
       ],
       "view/title": [
