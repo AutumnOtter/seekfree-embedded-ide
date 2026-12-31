@@ -25,6 +25,7 @@ const { findFunctions } = require('./definitions');
 const { explain } = require('./diagnostics');
 const { miniWigglerReport } = require('./aurixDebug');
 const { generateDebugConfigs } = require('./debug');
+const { resolveSeekfreeDebug } = require('./debugSession');
 const {
   resolveAurixToolchain,
   inspectAurixRoot,
@@ -512,6 +513,22 @@ function activate(context) {
     return selected;
   }
 
+  const debugProvider = {
+    async resolveDebugConfiguration(folder, config, token) {
+      try {
+        return await resolveSeekfreeDebug({
+          root: folder?.uri.fsPath, config, token,
+          state: () => { refreshState(); return state(); },
+          build: () => vscode.commands.executeCommand('seekfree.build'),
+        });
+      } catch (error) {
+        vscode.window.showErrorMessage('Seekfree · ' + error.message);
+        return undefined;
+      }
+    },
+  };
+  context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider('cortex-debug', debugProvider));
+
   // Register Commands
   context.subscriptions.push(
     vscode.commands.registerCommand('seekfree.goToProjectFunction', goToProjectFunction),
@@ -753,8 +770,17 @@ function activate(context) {
       if (!toolchain || projectRoot !== activeProjectRoot) return;
 
       const cfg = getConfig();
-      const core = getProjectFamily(projectRoot) === 'cyt2bl3' ? 'cm4' : cfg.targetCore === 'cm7_1' ? 'cm7_1' : 'cm7_0';
-      const target = chipName(projectRoot) + ' ' + core.toUpperCase();
+      const core = getProjectFamily(projectRoot) === 'cyt2bl3' ? 'cm4' : cfg.targetCore;
+      const target = chipName(projectRoot) + ' ' + (core === 'dual' ? 'CM7_0 和 CM7_1' : core.toUpperCase());
+      const launchUri = vscode.Uri.file(path.join(projectRoot, '.vscode', 'launch.json'));
+      const folder = vscode.workspace.getWorkspaceFolder(launchUri);
+      if (!folder || path.relative(folder.uri.fsPath, projectRoot)) {
+        return vscode.window.showWarningMessage('请先将该例程作为工作区文件夹打开，让 F5 可以定位到正确的固件。');
+      }
+      if (vscode.workspace.textDocuments.some((doc) => doc.isDirty && doc.uri.scheme === 'file' &&
+          !path.relative(doc.uri.fsPath, launchUri.fsPath))) {
+        return vscode.window.showWarningMessage('请先保存正在编辑的 launch.json，再生成调试配置。');
+      }
       let launchJsonPath;
       try {
         ({ launchJsonPath } = generateDebugConfigs({
@@ -783,7 +809,7 @@ function activate(context) {
         }
       } else {
         const pick = await vscode.window.showInformationMessage(
-          `已生成 ${target} 调试配置。请先按 F7 编译，再按 F5 调试。`,
+          `已生成 ${target} 调试配置。F5 先编译，再写入所选核。Attach 不烧录，会暂停目标核。`,
           '打开 launch.json'
         );
         if (pick === '打开 launch.json') {

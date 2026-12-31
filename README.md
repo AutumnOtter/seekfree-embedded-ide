@@ -5,7 +5,7 @@
 
 面向逐飞开源库打造的**极简、免系统环境变量** VS Code 嵌入式开发插件，支持编译、下载、CYT 系列调试配置和 AURIX 调试 ELF 构建。
 
-## 0.5.5 体验版
+## 0.5.6 体验版
 
 支持逐飞 **TC387、TC264、CYT4BB7、CYT2BL3** 工程的 GCC 编译。保留插件 ID、F7 和 F8。旧版教程中的路径仅为示例，无需迁移现有工具或修改系统 PATH。
 
@@ -21,17 +21,25 @@
 - 编译时生成 `compile_commands.json`。双核模式额外生成 `build-gcc/dual/compile_commands.json`，共用文件优先 CM7_0，独有文件使用各自的宏。编辑器的 includePath 会跳过不存在的可选目录，目录补齐后按 F7 自动纳入。GCC 和编译数据库仍保留完整参数。启用自动同步时仅创建或更新同名的单一 Seekfree 配置，跳过自定义名称、多配置或带注释的文件。使用 C/C++ 扩展时，建议直接打开例程根目录，或分别将各例程添加为工作区文件夹。
 - 本版验证范围为源码构建、链接、HEX 检查和 VS Code 命令。**未在实板上验证下载、上电启动、外设或调试。** F8 会写入硬件。首次使用前请核对芯片、例程、供电和引导，断开电机动力。
 
+### CYT 调试
+
+- 将例程作为工作区根文件夹打开，安装 [Cortex-Debug](https://marketplace.visualstudio.com/items?itemName=marus25.cortex-debug)，选择「生成调试配置」。插件保留 `launch.json` 中的其他配置与注释。含未保存编辑或无法安全合并的配置会提示处理。升级旧版本或更换工具目录、探针序列号、SWD 速度后请重新生成。
+- CYT2BL3 生成 CM4 的两项配置。CYT4BB7 双核模式会同时生成 CM7_0 和 CM7_1 的四项配置。在「运行和调试」选择例程及目标核。一次调试一个核，双核模式会编译两个核，但只烧录所选核。
+- **烧录并调试** 会使用当前工程自动增量编译、校验目标和文件，随后由 Cortex-Debug 调用 OpenOCD 写入并复位。取消、构建失败或项目不匹配会中止。保留生成的配置名称，自动编译由插件提供，无需额外的 tasks.json。
+- **Attach** 不编译、不烧录，但会暂停目标核。请确保现有 ELF 与板上固件一致。
+- CYT 配置使用 CMSIS-DAP / SWD，AURIX 的 miniWiggler 使用独立的调试流程。
+
 ### TC264 / TC387 使用 DAP miniWiggler
 
 1. 在 Seekfree 侧栏选中例程，运行「更多工具 → 工具链检查」。检查只查找本机 DAS、服务程序和 ADS 内置 winIDEA 文件，不探测硬件或验证授权。
 2. 选择「生成调试 ELF」，完成后点「定位调试 ELF」。独立构建使用 `-Og -g3`，文件位于 `build-aurix/debug/tc264_app.elf` 或 `build-aurix/debug/tc387_app.elf`。首次会重新编译 SDK，保留原始源码路径。
 3. 在 AURIX Development Studio 或支持该探针的外部调试器中核对芯片、目标板和探针配置，使用同一份调试 ELF 加载程序和符号。可在 `user/cpu0_main.c` 的 `core0_main` 设置断点。若只附加到已运行的程序，请确认固件与符号匹配。F7 / F8 仍使用普通构建。
 
-此命令不连接、复位或烧录开发板。AURIX 尚未接入 VS Code 的 F5 调试。独立使用 winIDEA 前请确认授权，参见 [TASKING 的 miniWiggler 支持说明](https://www.tasking.com/documentation/winidea/infineon-dap-miniwiggler.html)。
+此命令不连接、复位或烧录开发板。「更多工具 → winIDEA 配置」可打开 [TASKING 扩展](https://marketplace.visualstudio.com/items?itemName=TASKING-winIDEA.TASKING-winIDEA) 的配置面板。仍需与目标板匹配的 .xjrf 工作区。Seekfree 不会自动创建 AURIX 的 F5 会话。独立使用 winIDEA 前请确认授权，参见 [TASKING 的 miniWiggler 支持说明](https://www.tasking.com/documentation/winidea/infineon-dap-miniwiggler.html)。
 
 ### 逐飞例程验证
 
-下表汇总 0.4.0 至 0.5.5 的本机测试。各版本的具体范围见 [验证记录](VALIDATION.md)。
+下表汇总 0.4.0 至 0.5.6 的本机测试。各版本的具体范围见 [验证记录](VALIDATION.md)。
 
 | 目标 | 本机测试例程 | 输出路径 |
 | --- | --- | --- |
@@ -73,7 +81,7 @@ CYT2BL3 使用随例程提供的 `iar/project_config/cyt2bl3.ewp` 选择库源�
   - 支持 `CM7_0`（`0x10080000`）、`CM7_1`（`0x10280000`）单核或**一键双核联合编译烧录**，`CM7_0` 启动时自动检测并唤醒 `CM7_1`。
   - 多重安全校验：向量表校验、HEX 地址范围校验、M0+ 引导区只读校验（日常下载不擦写 M0+）、烧录后回读校验。
 - **CYT 一键 `F5` 单步调试（Cortex-Debug）**
-  - 一键生成 `.vscode/launch.json`（含「烧录并调试」与「附着实时查看变量 Attach」两种模式）及专用 OpenOCD 脚本，自动屏蔽其他核的 GDB 端口，避免误读 M0+ 旧值。
+  - 一键生成 `.vscode/launch.json`（含「烧录并调试」与「附着并暂停目标核 Attach」两种模式）及专用 OpenOCD 脚本，自动屏蔽其他核的 GDB 端口，避免误读 M0+ 旧值。
 - **AURIX TC264 / TC387 编译与下载**
   - 自动识别 `user/cpu0_main.c` 工程，调用开源 `tricore-elf-gcc` 11 + 官方 GNU 链接脚本 + `AURIXFlasher`（默认 `-ucb off`）。
   - 零修改用户源码自动兼容 `#pragma section all`、旧版库 `uint32` 重定义、`isr_config.h` 优先级 `0` 中断宏及 `BMHD0` 启动地址。
@@ -93,7 +101,7 @@ CYT2BL3 使用随例程提供的 `iar/project_config/cyt2bl3.ewp` 选择库源�
 
 1. **拉取并安装插件**
    - 将仓库克隆到一个干净的便携目录（例如 `D:\Seekfree_Tools\seekfree-embedded-ide`，或询问我希望存放的路径）。
-   - 在仓库根目录执行 `node scripts/package-vsix.cjs` 打包生成 `.vsix`（零 npm 依赖，只需本机有 Node.js），再执行 `code --install-extension seekfree-cyt4bb7-ide-0.5.5.vsix --force` 安装到 VS Code，并用 `code --list-extensions --show-versions` 确认安装成功。
+   - 在仓库根目录执行 `node scripts/package-vsix.cjs` 打包生成 `.vsix`（零 npm 依赖，只需本机有 Node.js），再执行 `code --install-extension seekfree-cyt4bb7-ide-0.5.6.vsix --force` 安装到 VS Code，并用 `code --list-extensions --show-versions` 确认安装成功。
 
 2. **配置对应芯片的工具链（免系统环境变量）**
    - **如果我要开发 CYT2BL3**，需要包含 ARM GCC、GDB 和英飞凌 OpenOCD（带 target/traveo2_be_4m.cfg）的 ArmTools，工程保留逐飞原有的 iar 与 libraries 目录。无需 CYT4BB7 的引导文件。
@@ -133,13 +141,13 @@ CYT2BL3 使用随例程提供的 `iar/project_config/cyt2bl3.ewp` 选择库源�
   - 图形界面：左侧「扩展 (Extensions)」面板右上角 `...` → **从 VSIX 安装 (Install from VSIX...)** → 选中 `.vsix` 文件；
   - 或命令行执行：
     ```powershell
-    code --install-extension seekfree-cyt4bb7-ide-0.5.5.vsix --force
+    code --install-extension seekfree-cyt4bb7-ide-0.5.6.vsix --force
     ```
 - **方式 B（从源码一键打包安装，零 npm 依赖）**：
   克隆仓库后双击 `install-to-vscode.bat`，或在终端执行：
   ```powershell
   node scripts/package-vsix.cjs
-  code --install-extension seekfree-cyt4bb7-ide-0.5.5.vsix --force
+  code --install-extension seekfree-cyt4bb7-ide-0.5.6.vsix --force
   ```
 安装完成后在 VS Code 中执行 `Ctrl+Shift+P` → `Reload Window`。
 

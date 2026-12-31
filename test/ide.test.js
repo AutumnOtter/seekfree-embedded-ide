@@ -90,7 +90,7 @@ test('CM4 connection and application download never write a boot image', () => {
   assert.doesNotMatch(flash, /cm7|cm0_boot/);
 });
 
-test('Cortex-Debug uses the selected target, preserves other entries and stops on JSONC', (t) => {
+test('Cortex-Debug uses the selected target, preserves other entries and JSONC comments', (t) => {
   const { root, write } = fixture(t);
   const toolchain = { openocdExe: 'openocd', gdbExe: 'gdb', openocdScriptsDir: 'scripts' };
   const debug = (core) => generateDebugConfigs({ projectRoot: root, core, toolchain });
@@ -106,8 +106,8 @@ test('Cortex-Debug uses the selected target, preserves other entries and stops o
   assert.match(fs.readFileSync(cm4.ocdCfgAbs,'utf8'), /traveo2_be_4m\.cfg/);
   const raw = '{// custom\n"configurations":[]}';
   write('.vscode/launch.json',raw);
-  assert.throws(() => debug('cm4'));
-  assert.equal(fs.readFileSync(file,'utf8'),raw);
+  debug('cm4');
+  assert.match(fs.readFileSync(file,'utf8'), /custom/);
 });
 
 function record(type, offset, data) {
@@ -429,4 +429,65 @@ test('debug commands are scoped to separate VS Code project families', () => {
     assert.doesNotMatch(condition('setupDebug'), /aurix/);
     assert.match(condition('setupDebug'), /cyt4bb7.*cyt2bl3/);
   }
+});
+
+test('JSONC merge preserves comments, trailing commas, BOM and unrelated entries', (t) => {
+  const { root, write } = fixture(t);
+  const other = '{"name":"Other","args":["//a/*b*/",",]",],}';
+  const raw = '\uFEFF{\r\n  /* 项目 */ "configurations": [\r\n    // 保留\r\n    ' + other + ',\r\n  ],\r\n}';
+  const file = write('.vscode/launch.json', raw);
+  const setup = () => generateDebugConfigs({ projectRoot: root, core: 'dual',
+    toolchain: { gdbExe: 'D:/Arm/bin/gdb.exe', openocdExe: 'openocd', openocdScriptsDir: 'scripts' } });
+  const { profiles } = setup();
+  const first = fs.readFileSync(file, 'utf8');
+  assert(first.startsWith('\uFEFF{\r\n  /* 项目 */'));
+  assert(first.includes('// 保留\r\n    ' + other));
+  assert.equal((first.match(/"type": "cortex-debug"/g) || []).length, 4);
+  assert.equal(profiles[0].configs[0].armToolchainPath, 'D:/Arm/bin');
+  assert.match(profiles[1].configs[0].executable, /cm7_1\.elf$/);
+  assert.match(profiles[1].ocdText, /cm70 configure -gdb-port disabled/);
+  setup();
+  assert.equal(fs.readFileSync(file, 'utf8'), first);
+  const invalid = '{"configurations":[{"name":}]}';
+  write('.vscode/launch.json', invalid);
+  write(profiles[0].ocdCfgRel, 'unchanged');
+  assert.throws(setup, /launch.json/);
+  assert.equal(fs.readFileSync(file, 'utf8'), invalid);
+  assert.equal(fs.readFileSync(profiles[0].ocdCfgAbs, 'utf8'), 'unchanged');
+});
+
+test('F5 validates the project, selected core and build, Attach never compiles', async (t) => {
+  const { resolveSeekfreeDebug } = require('../src/debugSession');
+  const { root, write } = fixture(t);
+  const tool = { gdbExe: write('gcc/gdb', 'gdb'), gccBinDir: path.join(root, 'gcc'),
+    openocdExe: write('openocd', 'exe'), openocdScriptsDir: path.join(root, 'scripts') };
+  for (const file of ['gcc/arm-none-eabi-nm.exe','gcc/arm-none-eabi-objdump.exe',
+    'scripts/interface/cmsis-dap.cfg', 'scripts/target/traveo2_4m.cfg']) write(file, 'ok');
+  const { profiles } = generateDebugConfigs({ projectRoot: root, toolchain: tool, core: 'dual' });
+  const { core, configs, elfRel, hexRel } = profiles[1];
+  const cfg = { targetCore: 'dual' };
+  let n = 0;
+  const options = { root, config: configs[0], state: () => ({ root, tool, cfg, chip: 'CYT4BB7' }),
+    build: async () => {
+      n++;
+      return { core: 'dual', cm7_1: { core, elfPath: write(elfRel, 'elf'), hexPath: write(hexRel, 'hex') } };
+    } };
+  const run = (overrides) => resolveSeekfreeDebug({ ...options, ...overrides });
+  const other = { type: 'cortex-debug', name: 'Custom' };
+  assert.equal(await run({ config: other }), other);
+  await assert.rejects(run({ root: path.join(root, 'other') }), /不一致/);
+  cfg.targetCore = 'cm7_0';
+  await assert.rejects(run(), /不一致/);
+  cfg.targetCore = 'dual';
+  await assert.rejects(run({ config: configs[1] }), /缺少/);
+  assert.equal(await run({ token: { isCancellationRequested: true } }), undefined);
+  assert.equal(await run({ build: async () => undefined }), undefined);
+  assert.equal((await run()).request, 'launch');
+  assert.equal((await run({ config: configs[1] })).request, 'attach');
+  assert.equal(n, 1);
+  await assert.rejects(run({ build: async () => ({ core: 'cm7_0' }) }), /不一致/);
+  await assert.rejects(run({ build: async () => { cfg.targetCore = 'cm7_0'; return {}; } }), /不一致/);
+  cfg.targetCore = 'dual';
+  cfg.dapSerial = 'newProbe';
+  await assert.rejects(run(), /重新/);
 });

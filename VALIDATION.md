@@ -1,3 +1,15 @@
+# Seekfree Embedded IDE 0.5.6 验证记录
+
+2027-01-01 · Windows · VS Code 隔离扩展宿主
+
+- 26 项 Node 测试通过，覆盖 JSONC 注释、BOM、尾逗号、重复生成、非法文件保护、双核选项和调试前的项目、目标核、构建与取消检查。Attach 不触发编译。
+- 解包 VSIX，逐文件核对插件 JS 与源码一致。TC264 GPIO、TC387 GPIO / UART、CYT2BL3 摄像头、CYT4BB7 双核 IPC 五例程复测通过。AURIX 工具菜单与调试 ELF 定位检查通过。
+- 在隔离宿主用真实构建命令测试 CYT 调试前处理，覆盖 CM4、CM7_0、CM7_1 的烧录及附加配置。离线 GDB 能将 main 映射到 main_cm4.c 第 81 行、main_cm7_0.c 和 main_cm7_1.c 第 79 行。GDB 报过 CP1252 到 UTF-32 转换警告，未验证中文符号显示。
+- 测试只运行到调试配置解析和离线符号读取。未启动适配器会话、连接探针、烧录或复位，未验证实板断点及 winIDEA 工作区。
+- VSIX 的 SHA-256 为 `7a7b7023da972b021217ed0545b2ca8993af0257c8747c242dd6ca91f820e717`。
+
+---
+
 # Seekfree Embedded IDE 0.5.5 验证记录
 
 2027-01-01 · Windows · VS Code 隔离扩展宿主

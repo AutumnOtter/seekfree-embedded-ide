@@ -41,6 +41,7 @@ function checkDashboard(root, family, chip, result) {
   }
   const tools = rows.find((row) => row.id === 'settings-gear').children();
   assert(tools.some((row) => row.command.command === 'seekfree.check'));
+  assert.equal(tools.some((row) => row.command.command === 'seekfree.winIDEA'), family === 'aurix');
   const error = dashboardRows({ ...current, tool: null }, () => ({
     status: '编译失败', icon: 'error', problems: [{ file: root, line: 0, col: 0, message: 'test', severity: 'error' }],
   }));
@@ -109,6 +110,30 @@ exports.run = async () => {
       assert.equal(again.stats.compiled, 0);
       assert.equal(again.stats.linked, false);
       for (const [file, bytes] of original) assert(fs.readFileSync(file).equals(bytes), file);
+    }
+    if (family !== 'aurix') {
+      const { generateDebugConfigs } = require('../src/debug');
+      const { resolveSeekfreeDebug } = require('../src/debugSession');
+      const { inspectToolchainRoot } = require('../src/toolchain');
+      const tool = inspectToolchainRoot(vscode.workspace.getConfiguration('seekfree').get('toolchainRoot'), family);
+      const { profiles } = generateDebugConfigs({ projectRoot: root, toolchain: tool, core });
+      assert.equal(profiles.length, core === 'dual' ? 2 : 1);
+      for (const profile of profiles) {
+        const state = () => ({ root, chip: target, cfg: { targetCore: core }, tool });
+        const config = await resolveSeekfreeDebug({
+          config: profile.configs[0], root, state, build: () => exec('build'),
+        });
+        assert(config && config.request === 'launch');
+        const attach = await resolveSeekfreeDebug({
+          config: profile.configs[1], root, state, build: () => assert.fail('Attach should never build'),
+        });
+        assert.equal(attach.request, 'attach');
+        // Read symbols offline. Never start an adapter or send monitor commands.
+        const line = execFileSync(tool.gdbExe, ['-nx', '-batch', '-iex', 'set auto-load off',
+          '-ex', 'info line main', path.join(root, profile.elfRel)],
+        { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        assert(line.includes('user/main_' + profile.core + '.c'), line);
+      }
     }
     seen.add(target);
     console.log('PASS', target, path.basename(root));

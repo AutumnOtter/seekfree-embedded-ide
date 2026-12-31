@@ -99,6 +99,8 @@ function toolRows(current) {
   return [
     item('全量重编', 'refresh', '', 'rebuild'),
     item('检测下载器', 'plug', '', 'check', '尝试连接硬件，检测下载器'),
+    current.family === 'aurix' && item('winIDEA 配置', 'debug-alt', 'TASKING', 'winIDEA',
+      '打开官方调试配置面板，选择与目标板匹配的 .xjrf 工作区'),
     item('工具链检查', tool ? 'checklist' : 'warning', tool ? '离线' : '未找到', 'toolchainStatus',
       '仅检查本地文件，不连接开发板\n' + (tool?.root || '')),
     item('选择工具目录', 'folder', tool ? path.basename(tool.root) : '', 'selectToolchain', tool?.root),
@@ -112,6 +114,9 @@ function toolReport({ root, family, tool, cfg, chip }) {
   const setting = tc ? 'aurixStudioRoot' : 'toolchainRoot';
   const lines = ['[离线检查] ' + chip + ' · ' + root, 'seekfree.' + setting + ' = ' + (cfg[setting] || '自动查找')];
   if (tc) lines.push(...miniWigglerReport(tool?.root));
+  const adapter = tc ? 'tasking-winidea.tasking-winidea' : 'marus25.cortex-debug';
+  const version = vscode.extensions.getExtension(adapter)?.packageJSON.version;
+  lines.push((version ? '[已找到] ' : '[未启用] ') + adapter + (version ? ' · ' + version : ''));
   if (!tool) {
     lines.push('未找到可用工具链，请点击“选择工具目录”。', tc
       ? '请选择含 tools/Compilers/tricore-gcc* 的 AURIX Studio 安装目录。'
@@ -203,6 +208,16 @@ function createDashboard(context, state, pin, buildFlash) {
     register('goToProblem', (d) => vscode.window.showTextDocument(vscode.Uri.file(d.file), {
       selection: new vscode.Range(d.line, d.col, d.line, d.col + 1),
     })),
+    register('winIDEA', async () => {
+      if (state().family !== 'aurix') return;
+      const adapter = vscode.extensions.getExtension('tasking-winidea.tasking-winidea');
+      if (!adapter) return vscode.commands.executeCommand('extension.open', 'TASKING-winIDEA.TASKING-winIDEA');
+      try {
+        await vscode.commands.executeCommand('configMenuView.focus');
+      } catch {
+        vscode.window.showWarningMessage('请从「运行和调试」打开 winIDEA Configuration，选择对应的 .xjrf。');
+      }
+    }),
     register('confirmFlash', buildFlash));
   return {
     refresh: () => changed.fire(),
