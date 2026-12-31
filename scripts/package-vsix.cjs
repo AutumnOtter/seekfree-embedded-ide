@@ -107,6 +107,7 @@ const contentTypesXml = `<?xml version="1.0" encoding="utf-8"?>
   <Default Extension=".vsixmanifest" ContentType="text/xml"/>
   <Default Extension=".json" ContentType="application/json"/>
   <Default Extension=".js" ContentType="application/javascript"/>
+  <Default Extension=".svg" ContentType="image/svg+xml"/>
   <Default Extension=".md" ContentType="text/markdown"/>
 </Types>
 `;
@@ -138,7 +139,7 @@ const vsixManifestXml = `<?xml version="1.0" encoding="utf-8"?>
 
 const srcFiles = fs
   .readdirSync(path.join(EXT_ROOT, 'src'))
-  .filter((f) => f.endsWith('.js'))
+  .filter((f) => f.endsWith('.js') || f.endsWith('.svg'))
   .sort()
   .map((f) => `src/${f}`);
 

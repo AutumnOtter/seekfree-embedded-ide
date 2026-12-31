@@ -1,0 +1,259 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { detectAurixCpu } = require('../src/aurix');
+const { getProjectFamily, discoverWorkspaceProjects, selectRoot } = require('../src/project');
+const { generateDebugConfigs } = require('../src/debug');
+const { planBuild } = require('../src/buildCache');
+const { cm4Commands } = require('../src/cyt2bl3');
+const { verifyTc387Hex, verifyArmHex } = require('../src/hex');
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seekfree-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const write = (name, content = '') => {
+    const full = path.join(root, name);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+    return full;
+  };
+  return { root, write };
+}
+
+test('multi-project workspace requires selection, respects pin, and follows editor on release', (t) => {
+  const { root, write } = fixture(t);
+  const m4 = path.join(root, 'example', 'm4');
+  const main = write('example/m4/user/main_cm4.c');
+  const m7 = write('m7/user/main_cm7_0.c');
+  write('tc/user/cpu0_main.c');
+  write('libraries/unused/user/main_cm4.c');
+  assert.deepEqual(discoverWorkspaceProjects([root]).map(getProjectFamily).sort(),
+    ['aurix', 'cyt2bl3', 'cyt4bb7']);
+  assert.equal(selectRoot(null, null, [root]), null);
+  assert.equal(selectRoot(m4, m7, [root]), m4);
+  assert.equal(selectRoot(null, main, [root]), m4);
+  assert.equal(selectRoot(path.join(root, 'missing'), main, [root]), null);
+});
+
+test('AURIX selection uses metadata and rejects conflicting or unknown hardware', (t) => {
+  const { root, write } = fixture(t);
+  assert.equal(detectAurixCpu(root).archFlag, undefined);
+  write('.cproject', '<option value="tc38x" name="Processor" superClass="com.tasking.ctc.cpu"/>');
+  assert.equal(detectAurixCpu(root).archFlag, '-mcpu=tc38xx');
+  write('libraries/infineon_libraries/iLLD/TC26B/Ifx.h');
+  assert.equal(detectAurixCpu(root).archFlag, undefined);
+  write('.cproject', '<option superClass="com.tasking.ctc.cpu" value="tc26xb"/>');
+  assert.equal(detectAurixCpu(root).label, 'TC264');
+});
+
+test('cache checks real dependencies, link inputs, output changes and failed signature changes', (t) => {
+  const { root, write } = fixture(t);
+  const plan = (signature = 'a') => planBuild({ projectRoot: root, buildRel: 'build',
+    stem: 'build/app', sources: ['a.c', 'b.c'], objects: ['build/a.o', 'build/b.o'],
+    linkInputs: ['link.ld'], signature });
+  const header = write('test dir/x.h');
+  const ld = write('link.ld');
+  for (const s of ['a','b']) {
+    write(s + '.c');
+    write('build/' + s + '.o.d', s === 'a' ? 'C:/build/a.o: a.c \\\r\n test\\ dir/x.h\ntest\\ dir/x.h:\n' : 'b.o: b.c\n');
+    write('build/' + s + '.o', 'obj');
+  }
+  write('build/app.elf', 'elf');
+  write('build/app.hex', 'hex');
+  const cold = plan();
+  assert.deepEqual(cold.dirtyFlags, [true,true]);
+  cold.commit();
+  assert.equal(plan().skipLink, true);
+  write('build/app.hex', 'truncated');
+  assert.equal(plan().skipLink, false);
+  plan().commit();
+  const later = new Date(Date.now() + 10000);
+  fs.utimesSync(ld, later, later);
+  const relink = plan();
+  assert.deepEqual(relink.dirtyFlags, [false,false]);
+  assert.equal(relink.skipLink, false);
+  relink.commit();
+  fs.utimesSync(header, later, later);
+  assert.deepEqual(plan().dirtyFlags, [true,false]);
+  assert.deepEqual(plan('b').dirtyFlags, [true,true]);
+  assert.deepEqual(plan().dirtyFlags, [true,true]);
+});
+
+test('CM4 connection and application download never write a boot image', () => {
+  assert.doesNotMatch(cm4Commands().join(' '), /write_image|erase|reset/);
+  const flash = cm4Commands('build-gcc-cm4/cyt2bl3_cm4.hex', true).join(' ');
+  assert.match(flash, /0xea02.*CM0\+ boot.*dump_image.*write_image erase build-gcc-cm4.*verify_image.*reset run/);
+  assert.doesNotMatch(flash, /cm7|cm0_boot/);
+});
+
+test('Cortex-Debug uses the selected target, preserves other entries and stops on JSONC', (t) => {
+  const { root, write } = fixture(t);
+  const toolchain = { openocdExe: 'openocd', gdbExe: 'gdb', openocdScriptsDir: 'scripts' };
+  const debug = (core) => generateDebugConfigs({ projectRoot: root, core, toolchain });
+  const file = write('.vscode/launch.json', '{"configurations":[{"name":"Other"}]}');
+  debug('cm7_1');
+  debug('cm4');
+  const cm4 = debug('cm4');
+  const cfg = JSON.parse(fs.readFileSync(file)).configurations;
+  assert.equal(cfg.length, 5);
+  assert.equal(cfg[0].device, 'CYT2BL3');
+  assert.match(cfg[0].executable, /cyt2bl3_cm4\.elf/);
+  assert.match(cfg[2].executable, /cyt4bb7_cm7_1\.elf/);
+  assert.match(fs.readFileSync(cm4.ocdCfgAbs,'utf8'), /traveo2_be_4m\.cfg/);
+  const raw = '{// custom\n"configurations":[]}';
+  write('.vscode/launch.json',raw);
+  assert.throws(() => debug('cm4'));
+  assert.equal(fs.readFileSync(file,'utf8'),raw);
+});
+
+function record(type, offset, data) {
+  const bytes = [data.length, offset >> 8, offset & 255, type, ...data];
+  bytes.push(-bytes.reduce((a,b) => a+b,0) & 255);
+  return ':' + Buffer.from(bytes).toString('hex');
+}
+
+test('TC387 HEX excludes UCB, validates checksum and EOF', (t) => {
+  const { write } = fixture(t);
+  const image = [record(4,0,[0xa0,0]),record(0,0,[1,2,3,4]),record(1,0,[])];
+  const verify = (records) => verifyTc387Hex(write('app.hex', records.join('\n')));
+  verify(image);
+  assert.throws(() => verify(image.slice(0,2)));
+  assert.throws(() => verify([image[0],image[1].slice(0,-2)+'00',image[2]]));
+  assert.throws(() => verify([...image.slice(0,2),record(4,0,[0xaf,0x40]),...image.slice(1)]));
+});
+
+test('CM4 accepts variable record widths and rejects wrong SRAM or flash offsets', (t) => {
+  const { write } = fixture(t);
+  const v = Buffer.alloc(128);
+  v.writeUInt32LE(0x08080000);
+  v.writeUInt32LE(0x10080081,4);
+  const verify = (offset) => verifyArmHex(write('app.hex',
+    [record(4,0,[0x10,8]),record(0,offset,v),record(1,0,[])].join('\n')),
+    { flashStart: 0x10080000, flashEnd: 0x10410000, expectedMsp: 0x08080000 });
+  verify(0);
+  assert.throws(() => verify(4));
+  v.writeUInt32LE(0x28080000);
+  assert.throws(() => verify(0));
+});
+
+test('TriCore section mappings retain CPU numbers and restore the default section', () => {
+  const { translateSections } = require('../src/aurix');
+  const stmts = ['#pragma section all "cpu1_dsram"', '#pragma section all restore',
+    '#pragma section all "cpu3_psram" // text', '#pragma section all restore'];
+  assert.equal(translateSections(stmts.join('\n'), 'TC38A'),
+    '#pragma section ".data_cpu1" aw\n#pragma section\n#pragma section ".cpu3_psram" ax\n#pragma section');
+  assert.throws(() => translateSections(stmts.join('\n'), 'TC26B'));
+});
+
+test('CM4 library selection uses EWP and GCC startup, never the M7 tool profile', (t) => {
+  const { cm4Config } = require('../src/cyt2bl3');
+  const { root, write } = fixture(t);
+  write('libraries/sdk/tviibh4m/hdr/cyt2bl3cae.h');
+  write('iar/project_config/cyt2bl3.ewp', [
+    '<name>$PROJ_DIR$/../../../libraries/sdk/tviibh4m/src/system/system_tviibe4m_cm4.c</name>',
+    '<name>$PROJ_DIR$/../../../libraries/zf_device/camera.c</name>',
+    '<name>$PROJ_DIR$/../../../libraries/sdk/common/src/startup/iar/startup_cm4.s</name>',
+  ].join('\n'));
+  const config = cm4Config(root, 'libraries');
+  assert.ok(config.files.includes('../libraries/zf_device/camera.c'));
+  assert.match(config.files.join(' '), /gcc\/startup_cm4\.S/);
+  assert.doesNotMatch(config.files.join(' '), /\/iar\/|cm7/);
+  assert.ok(config.defs.includes('CY_CORE_CM4'));
+});
+
+test('CYT2BL3 rejects the CYT4BB7 boot installer before invoking a tool', async () => {
+  const { runFlash } = require('../src/runner');
+  await assert.rejects(runFlash({ core: 'cm4', mode: 'INSTALL_CM0_BOOT_AND_FLASH' }), /CYT4BB7/);
+});
+
+test('cancelled workers retain only successful units and never reuse an old link', async (t) => {
+  const { root, write } = fixture(t);
+  const opts = { projectRoot: root, buildRel: 'out', stem: 'out/app',
+    signature: {}, sources: ['a.c', 'b.c'], objects: ['out/a.o', 'out/b.o'], linkInputs: [] };
+  for (const letter of ['a', 'b']) {
+    write(letter + '.c', 'int a;');
+    write('out/' + letter + '.o.d', 'file.o: ' + letter + '.c\n');
+    write('out/' + letter + '.o', 'binary');
+  }
+  write('out/app.elf', 'elf');
+  write('out/app.hex', 'hex');
+  const plan = planBuild(opts);
+  await assert.rejects(plan.runWorkers([
+    Promise.reject(new Error('cancel')),
+    Promise.resolve().then(() => plan.compiled(1)),
+  ]), /cancel/);
+  const retry = planBuild(opts);
+  assert.deepEqual(retry.dirtyFlags, [true, false]);
+  retry.compiled(0);
+  await retry.runWorkers([]);
+  const relink = planBuild(opts);
+  assert.deepEqual(relink.dirtyFlags, [false, false]);
+  assert.equal(relink.skipLink, false);
+  relink.commit();
+  assert.equal(planBuild(opts).skipLink, true);
+});
+
+test('SDK reuse is gated by compiler options, exact headers, opt-out and forced rebuild', (t) => {
+  const { root, write } = fixture(t);
+  const gcc = write('compiler', 'gcc');
+  const src = 'libraries/sdk/foo.c';
+  const setup = (dir, header = 'int bar;', opts = ['-Iinc']) => {
+    write(dir + '/' + src, '#include "x.h"');
+    write(dir + '/inc/x.h', header);
+    write(dir + '/out/marker');
+    return { projectRoot: path.join(root, dir), buildRel: 'out', stem: 'out/app',
+      signature: { gcc, opts, core: 'cm4' }, sources: [src], objects: ['out/a.o'], linkInputs: [] };
+  };
+  const cold = planBuild(setup('first'));
+  write('first/out/a.o.d', 'out/a.o: ' + src + ' inc/x.h\n');
+  write('first/out/a.o', 'binary');
+  cold.compiled(0);
+  const hit = planBuild(setup('second'));
+  assert.equal(hit.reused, 1);
+  assert.equal(hit.skipLink, false);
+  assert.equal(fs.readFileSync(path.join(root, 'second/out/a.o'), 'utf8'), 'binary');
+  assert.equal(planBuild(setup('different', 'int baz;')).reused, 0);
+  assert.equal(planBuild(setup('flags', undefined, ['-Iinc', '-DFOO'])).reused, 0);
+  assert.equal(planBuild({ ...setup('force'), forceRebuild: true }).reused, 0);
+  assert.equal(planBuild({ ...setup('disabled'), reuseSdk: false }).reused, 0);
+  const more = setup('shadow');
+  write('shadow/inc/new.h');
+  assert.equal(planBuild(more).reused, 0);
+});
+
+test('GBK and UTF-8 split across stdout chunks decode per line with actionable diagnostics', () => {
+  const { lineReader, parseGccLine, explain } = require('../src/diagnostics');
+  const lines = [];
+  const accept = lineReader((s) => lines.push(s));
+  const input = Buffer.concat([Buffer.from('中文\n'), Buffer.from([0xd6, 0xd0, 0xce, 0xc4])]);
+  for (const b of input) accept(Buffer.from([b]));
+  accept();
+  assert.deepEqual(lines, ['中文', '中文']);
+  const d = parseGccLine('user/a.c:27: fatal error: b.h: No such file or directory', '.');
+  assert.equal(d.line, 26);
+  assert.equal(d.col, 0);
+  assert.match(d.message, /头文件.*\nb\.h/);
+  assert.match(explain('undefined reference to foo'), /链接/);
+  assert.equal(parseGccLine('a.c:1:2: warning: test', '.').col, 1);
+});
+
+test('TriCore completion uses matching dialect and preserves custom C++ configuration files', (t) => {
+  const { root, write } = fixture(t);
+  const { syncCppProperties } = require('../src/runner');
+  const sync = () => syncCppProperties(root, { gccExe: 'gcc' }, ['user'], ['__HIGHTEC__'], 'TC387', 'build-aurix');
+  const file = path.join(root, '.vscode/c_cpp_properties.json');
+  sync();
+  const cfg = JSON.parse(fs.readFileSync(file, 'utf8')).configurations[0];
+  assert.equal(cfg.cStandard, 'gnu99');
+  assert.equal(cfg.intelliSenseMode, undefined);
+  assert.match(cfg.compileCommands, /build-aurix/);
+  for (const text of ['// personal\n{}', '{"configurations":[{"name":"mine"}]}', '{"configurations":[{},{}]}']) {
+    write('.vscode/c_cpp_properties.json', text);
+    sync();
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+  }
+});

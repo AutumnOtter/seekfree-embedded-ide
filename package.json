@@ -1,8 +1,8 @@
 {
   "name": "seekfree-cyt4bb7-ide",
-  "displayName": "Seekfree Embedded IDE (CYT4BB7 / TC264)",
-  "description": "极简版逐飞多芯片（CYT4BB7 单/双核、AURIX TC264）编译、安全下载与 F5 调试插件：实时百分比进度条、免环境变量便携工具链。",
-  "version": "0.3.4",
+  "displayName": "Seekfree Embedded IDE (TC387 / TC264 / CYT4BB7 / CYT2BL3)",
+  "description": "逐飞例程自动识别、GCC 增量编译与下载，支持 TC387、TC264、CYT4BB7 和 CYT2BL3。",
+  "version": "0.5.0",
   "publisher": "seekfree-local",
   "license": "MIT",
   "engines": {
@@ -16,7 +16,10 @@
     "cyt4bb7",
     "arm-gcc",
     "openocd",
-    "embedded"
+    "embedded",
+    "tc387",
+    "tc264",
+    "cyt2bl3"
   ],
   "activationEvents": [
     "onStartupFinished"
@@ -26,13 +29,13 @@
     "commands": [
       {
         "command": "seekfree.build",
-        "title": "编译 (CYT4BB7 CM7_0)",
+        "title": "编译当前例程",
         "category": "Seekfree",
         "icon": "$(tools)"
       },
       {
         "command": "seekfree.rebuild",
-        "title": "清理并全量重编 (CYT4BB7 CM7_0)",
+        "title": "全量重编当前例程",
         "category": "Seekfree",
         "icon": "$(refresh)"
       },
@@ -58,7 +61,8 @@
         "command": "seekfree.selectCore",
         "title": "切换目标核 (CM7_0 / CM7_1 / 双核)",
         "category": "Seekfree",
-        "icon": "$(circuit-board)"
+        "icon": "$(circuit-board)",
+        "enablement": "seekfree.family == 'cyt4bb7'"
       },
       {
         "command": "seekfree.selectToolchain",
@@ -76,19 +80,34 @@
         "command": "seekfree.setupDebug",
         "title": "生成单步调试配置 (F5 / Cortex-Debug)",
         "category": "Seekfree",
-        "icon": "$(debug-alt)"
+        "icon": "$(debug-alt)",
+        "enablement": "(seekfree.family == 'cyt4bb7' || seekfree.family == 'cyt2bl3')"
       },
       {
         "command": "seekfree.installCm0BootAndFlash",
         "title": "写入 cm0_boot 引导并下载 (启动 CM7_0)",
         "category": "Seekfree",
-        "icon": "$(rocket)"
+        "icon": "$(rocket)",
+        "enablement": "seekfree.family == 'cyt4bb7'"
       },
       {
         "command": "seekfree.restoreAndFlash",
         "title": "恢复原始引导并下载 (高级)",
         "category": "Seekfree",
-        "icon": "$(warning)"
+        "icon": "$(warning)",
+        "enablement": "seekfree.family == 'cyt4bb7'"
+      },
+      {
+        "command": "seekfree.refresh",
+        "title": "刷新例程列表",
+        "category": "Seekfree",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "seekfree.toolchainStatus",
+        "title": "离线检查当前工具链",
+        "category": "Seekfree",
+        "icon": "$(checklist)"
       }
     ],
     "menus": {
@@ -105,8 +124,38 @@
         },
         {
           "command": "seekfree.setupDebug",
-          "when": "seekfree.hasProject && (resourceExtname == '.c' || resourceExtname == '.h' || resourceExtname == '.s' || resourceExtname == '.S' || resourceExtname == '.ld')",
+          "when": "(seekfree.family == 'cyt4bb7' || seekfree.family == 'cyt2bl3') && seekfree.hasProject && (resourceExtname == '.c' || resourceExtname == '.h' || resourceExtname == '.s' || resourceExtname == '.S' || resourceExtname == '.ld')",
           "group": "navigation@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "seekfree.selectCore",
+          "when": "seekfree.family == 'cyt4bb7'"
+        },
+        {
+          "command": "seekfree.setupDebug",
+          "when": "(seekfree.family == 'cyt4bb7' || seekfree.family == 'cyt2bl3')"
+        },
+        {
+          "command": "seekfree.installCm0BootAndFlash",
+          "when": "seekfree.family == 'cyt4bb7'"
+        },
+        {
+          "command": "seekfree.restoreAndFlash",
+          "when": "seekfree.family == 'cyt4bb7'"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "seekfree.refresh",
+          "when": "view == seekfree.dashboard",
+          "group": "navigation@1"
+        },
+        {
+          "command": "seekfree.showOutput",
+          "when": "view == seekfree.dashboard",
+          "group": "navigation@2"
         }
       ]
     },
@@ -123,17 +172,17 @@
       }
     ],
     "configuration": {
-      "title": "Seekfree CYT4BB7 IDE",
+      "title": "Seekfree Embedded IDE",
       "properties": {
         "seekfree.toolchainRoot": {
           "type": "string",
           "default": "",
-          "description": "CYT4BB7 便携工具根目录路径（需包含 ArmTools 与 Seekfree_GCC，支持绝对路径或相对工作区路径）。留空时自动探测，完全不依赖系统环境变量。"
+          "description": "CYT 系列便携工具根目录。CYT2BL3 使用 ArmTools 及工程自带 SDK，CYT4BB7 另需 Seekfree_GCC。"
         },
         "seekfree.aurixStudioRoot": {
           "type": "string",
           "default": "",
-          "description": "可选：AURIX Development Studio 安装目录（用于 TC264 的开源 TriCore GCC 11 与 AURIXFlasher）。留空时自动探测 C:\\Infineon\\AURIX-Studio-*。"
+          "description": "可选：AURIX Development Studio 安装目录（用于 TC264 / TC387 的开源 TriCore GCC 11 与 AURIXFlasher）。留空时自动探测 C:\\Infineon\\AURIX-Studio-*。"
         },
         "seekfree.dapSerial": {
           "type": "string",
@@ -145,7 +194,7 @@
           "default": 6,
           "minimum": 1,
           "maximum": 16,
-          "description": "ARM GCC 并行编译任务数。"
+          "description": "ARM / TriCore GCC 并行编译任务数。"
         },
         "seekfree.autoOpenOutput": {
           "type": "boolean",
@@ -181,7 +230,7 @@
             "config"
           ],
           "default": "auto",
-          "description": "源文件发现模式：auto 自动递归扫描 libraries/zf_* 与 user/code 子目录（适配新版逐飞库与自定义子文件夹）；config 严格使用 Seekfree_GCC/config.json 固定列表。"
+          "description": "CYT4BB7 库源文件发现模式。CYT2BL3 按原工程 EWP 选库，user 和 code 自动扫描。"
         },
         "seekfree.targetCore": {
           "type": "string",
@@ -192,11 +241,34 @@
           ],
           "default": "cm7_0",
           "description": "CYT4BB7 编译与下载目标核：cm7_0（默认主核 0x10080000）、cm7_1（副核 0x10280000）或 dual（双核联合编译与下载）。"
+        },
+        "seekfree.reuseSdk": {
+          "type": "boolean",
+          "default": true,
+          "description": "在当前窗口复用已编译的 SDK 文件，检查 GCC 参数与头文件内容。全量重编时跳过缓存读取。"
         }
       }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "seekfree",
+          "title": "Seekfree",
+          "icon": "src/seekfree.svg"
+        }
+      ]
+    },
+    "views": {
+      "seekfree": [
+        {
+          "id": "seekfree.dashboard",
+          "name": "工程与构建"
+        }
+      ]
     }
   },
   "scripts": {
-    "package": "node scripts/package-vsix.cjs"
+    "package": "node scripts/package-vsix.cjs",
+    "test": "node --test test/*.test.js"
   }
 }

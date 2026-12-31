@@ -2,8 +2,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const cp = require('child_process');
-const { CancelledError } = require('./runner');
+const { parseGccLine } = require('./diagnostics');
+const { verifyTc387Hex } = require('./hex');
+const { planBuild } = require('./buildCache');
+const { CancelledError, spawnAsync: spawnSimple, syncCppProperties } = require('./runner');
 
 function findLatestMatchingDir(parentDir, prefix) {
   if (!fs.existsSync(parentDir)) return null;
@@ -21,7 +23,7 @@ function findLatestMatchingDir(parentDir, prefix) {
 }
 
 function findBundledGnucLsl(adsRoot, chipVariant) {
-  // chipVariant: 'TC26B' or 'TC37A'
+  // chipVariant: TC26B, TC37A or TC38A
   const repoDir = path.join(adsRoot, 'build_system', 'bundled-artefacts-repo', 'project-initializer');
   if (!fs.existsSync(repoDir)) return null;
   const familyPrefix = chipVariant.startsWith('TC3') ? 'tricore-tc3xx' : 'tricore-tc2xx';
@@ -53,7 +55,7 @@ function inspectAurixRoot(rootDir) {
   const flasherDir = findLatestMatchingDir(toolsDir, 'AurixFlasherSoftwareTool');
   const flasherExe = flasherDir ? path.join(flasherDir, 'AURIXFlasher.exe') : null;
 
-  if (!gccExe || !fs.existsSync(gccExe)) {
+  if (!gccExe || !fs.existsSync(gccExe) || !fs.existsSync(objcopyExe)) {
     return null;
   }
   return {
@@ -86,31 +88,44 @@ function resolveAurixToolchain({ configuredRoot } = {}) {
   return null;
 }
 
+const AURIX_TARGETS = {
+  tc38: { cpu: 'tc38x', label: 'TC387', archFlag: '-mcpu=tc38xx', variant: 'TC38A' },
+  tc26: { cpu: 'tc26xb', label: 'TC264', archFlag: '-mcpu=tc26xx', variant: 'TC26B' },
+  tc37: { cpu: 'tc37x', label: 'TC377', archFlag: '-mcpu=tc37xx', variant: 'TC37A' },
+};
+
 function detectAurixCpu(projectRoot) {
   const cprojPath = path.join(projectRoot, '.cproject');
-  if (fs.existsSync(cprojPath)) {
-    try {
-      const xml = fs.readFileSync(cprojPath, 'utf8');
-      const m = xml.match(/superClass="com\.tasking\.ctc\.cpu"\s+value="([^"]+)"/);
-      if (m && m[1]) {
-        const raw = m[1].trim().toLowerCase();
-        if (raw.startsWith('tc37')) {
-          return { cpu: 'tc37x', label: 'TC377', archFlag: '-mcpu=tc37xx', variant: 'TC37A' };
-        }
-        return { cpu: 'tc26xb', label: 'TC264', archFlag: '-mcpu=tc26xx', variant: 'TC26B' };
-      }
-    } catch {
-      // ignore
-    }
-  }
   const illdDir = path.join(projectRoot, 'libraries', 'infineon_libraries', 'iLLD');
-  if (fs.existsSync(path.join(illdDir, 'TC37A'))) {
-    return { cpu: 'tc37x', label: 'TC377', archFlag: '-mcpu=tc37xx', variant: 'TC37A' };
+  const cpus = new Set();
+  try {
+    if (fs.existsSync(cprojPath)) {
+      const xml = fs.readFileSync(cprojPath, 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+      for (const [tag] of xml.matchAll(/<option\b[^>]*>/gi)) {
+        if (!/\bsuperClass\s*=\s*["']com\.tasking\.ctc\.cpu["']/i.test(tag)) continue;
+        const raw = tag.match(/\bvalue\s*=\s*["']([^"']+)["']/i)?.[1];
+        if (raw) cpus.add(raw.trim().toLowerCase());
+      }
+    }
+    if (fs.existsSync(illdDir)) {
+      for (const entry of fs.readdirSync(illdDir, { withFileTypes: true })) {
+        if (entry.isDirectory() && /^TC\d/i.test(entry.name)) cpus.add(entry.name.toLowerCase());
+      }
+    }
+  } catch {
+    return { cpu: 'unknown', label: '工程信息读取失败' };
   }
-  return { cpu: 'tc26xb', label: 'TC264', archFlag: '-mcpu=tc26xx', variant: 'TC26B' };
+
+  const families = new Set([...cpus].map((name) => name.slice(0, 4)));
+  if (families.size === 1) {
+    const target = AURIX_TARGETS[[...families][0]];
+    if (target) return target;
+  }
+  const cpu = [...cpus].join(' / ') || 'unknown';
+  return { cpu, label: families.size > 1 ? '芯片配置冲突' : `未支持 ${cpu.toUpperCase()}` };
 }
 
-function walkAurixProject(projectRoot) {
+function walkAurixProject(projectRoot, variant) {
   const cFiles = [];
   const incDirs = new Set();
   const libFiles = [];
@@ -124,9 +139,8 @@ function walkAurixProject(projectRoot) {
   ]);
 
   // Check if Eray register header exists (some older Seekfree TC264 libraries omit IfxEray_regdef.h)
-  const hasErayRegdef =
-    fs.existsSync(path.join(projectRoot, 'libraries/infineon_libraries/Infra/Sfr/TC26B/_Reg/IfxEray_regdef.h')) ||
-    fs.existsSync(path.join(projectRoot, 'libraries/infineon_libraries/Infra/Sfr/TC37A/_Reg/IfxEray_regdef.h'));
+  const hasErayRegdef = fs.existsSync(path.join(projectRoot,
+    'libraries/infineon_libraries/Infra/Sfr', variant, '_Reg/IfxEray_regdef.h'));
 
   for (const r of roots) {
     const absStart = path.join(projectRoot, r);
@@ -168,65 +182,18 @@ function walkAurixProject(projectRoot) {
   return { cFiles, incDirs: [...incDirs].sort(), libFiles };
 }
 
-function spawnSimple(exe, args, { cwd, env, onLine, cancelToken, trackChild }) {
-  return new Promise((resolve, reject) => {
-    if (cancelToken && cancelToken.isCancellationRequested) {
-      return reject(new CancelledError());
-    }
-    const child = cp.spawn(exe, args, { cwd, env, windowsHide: true });
-    if (trackChild) trackChild(child);
-    let stdout = '';
-    let stderr = '';
-    let outBuf = '';
-    let errBuf = '';
-    const flush = (buf, stream) => {
-      const lines = buf.split(/\r\n|\n|\r/);
-      const rest = lines.pop() || '';
-      if (onLine) for (const l of lines) onLine(l, stream);
-      return rest;
-    };
-    child.stdout.on('data', (c) => {
-      const t = c.toString('utf8');
-      stdout += t;
-      outBuf = flush(outBuf + t, 'stdout');
-    });
-    child.stderr.on('data', (c) => {
-      const t = c.toString('utf8');
-      stderr += t;
-      errBuf = flush(errBuf + t, 'stderr');
-    });
-    let disp = null;
-    if (cancelToken && typeof cancelToken.onCancellationRequested === 'function') {
-      disp = cancelToken.onCancellationRequested(() => {
-        try { child.kill(); } catch { /* ignore */ }
-      });
-    }
-    child.on('error', (e) => {
-      if (disp) disp.dispose();
-      reject(e);
-    });
-    child.on('close', (code) => {
-      if (disp) disp.dispose();
-      if (outBuf && onLine) onLine(outBuf, 'stdout');
-      if (errBuf && onLine) onLine(errBuf, 'stderr');
-      if (cancelToken && cancelToken.isCancellationRequested) {
-        return reject(new CancelledError());
-      }
-      resolve({ code: code ?? 1, stdout, stderr });
-    });
+// Translate Seekfree's TASKING placement directives to the input sections
+// used by the ADS GNU scripts. Keep the original line numbers for diagnostics.
+function translateSections(text, variant) {
+  return text.replace(/^[ \t]*#[ \t]*pragma[ \t]+section[ \t]+all\b([^\r\n]*)/gm, (line, arg) => {
+    if (/^\s*restore\b/.test(arg)) return '#pragma section';
+    const match = arg.match(/^\s*"cpu([0-3])_(dsram|psram)"/);
+    if (!match) return '// ' + line;
+    const [, cpu, region] = match;
+    if (variant === 'TC26B' && Number(cpu) > 1) throw new Error('TC264 不支持指定的 CPU' + cpu);
+    return region === 'dsram' ? '#pragma section ".data_cpu' + cpu + '" aw'
+      : '#pragma section ".cpu' + cpu + '_psram" ax';
   });
-}
-
-function parseGccDiagLine(line, projectRoot) {
-  const m = line.match(/^(.+?):(\d+):(\d+):\s+(fatal error|error|warning):\s+(.*)$/);
-  if (!m) return null;
-  return {
-    file: path.resolve(projectRoot, m[1]),
-    line: Math.max(0, parseInt(m[2], 10) - 1),
-    col: Math.max(0, parseInt(m[3], 10) - 1),
-    severity: m[4] === 'warning' ? 'warning' : 'error',
-    message: m[5].trim(),
-  };
 }
 
 async function runAurixBuild({
@@ -234,11 +201,16 @@ async function runAurixBuild({
   aurixToolchain,
   concurrency = 6,
   forceRebuild = false,
+  autoSyncCppProperties = true,
+  reuseSdk = true,
   onProgress = () => {},
   onLog = () => {},
   cancelToken,
 }) {
   const { cpu, label, archFlag, variant } = detectAurixCpu(projectRoot);
+  if (!archFlag) {
+    throw new Error(`无法确定受支持的 AURIX 目标（${cpu}），已停止构建。请核对 .cproject 和 iLLD 芯片目录。`);
+  }
   const report = (p, msg) => onProgress({ percent: Math.max(0, Math.min(100, Math.round(p))), message: msg });
 
   report(0, `初始化 AURIX ${label} (TriCore GCC) 构建环境...`);
@@ -260,7 +232,7 @@ async function runAurixBuild({
   }
 
   report(4, '扫描 AURIX 源文件与头文件目录...');
-  const { cFiles, incDirs, libFiles } = walkAurixProject(projectRoot);
+  const { cFiles, incDirs, libFiles } = walkAurixProject(projectRoot, variant);
   if (cFiles.length === 0) {
     throw new Error('未在工程中找到任何 .c 源文件');
   }
@@ -324,6 +296,31 @@ void isr (void)
     }
   }
 
+  // TC3xx's service-provider enum skips 1 (DMA). The GNU assembler
+  // cannot evaluate the C cast/ternary from Seekfree's vector macros.
+  const isrConfig = path.join(projectRoot, 'user/isr_config.h');
+  if (variant !== 'TC26B' && fs.existsSync(isrConfig)) {
+    const raw = fs.readFileSync(isrConfig, 'latin1');
+    const vectors = raw.replace(
+      /^([ \t]*#define[ \t]+\w+_VECTAB_NUM[ \t]+)\(int\)(\w+_SERVICE)\s*>\s*0\s*\?\s*\(int\)\2\s*-\s*1\s*:\s*\(int\)\2/gm,
+      '$1SF_VECTOR($2)'
+    );
+    if (raw !== vectors) {
+      const patched = [
+        '#define SF_VECTOR_ID(x) SF_VECTOR_##x',
+        '#define SF_VECTOR(x) SF_VECTOR_ID(x)',
+        ...[0, 1, 2, 3].map((n) => '#define SF_VECTOR_IfxSrc_Tos_cpu' + n + ' ' + n),
+        '#define SF_VECTOR_IfxSrc_Tos_dma 0',
+        vectors,
+      ].join('\n');
+      const dest = path.join(buildAbs, 'sf_vectors.h');
+      if (!fs.existsSync(dest) || fs.readFileSync(dest, 'latin1') !== patched) {
+        fs.writeFileSync(dest, patched, 'latin1');
+      }
+      extraInc.push('-include', buildRel + '/sf_vectors.h');
+    }
+  }
+
   const opts = [
     archFlag,
     '-D__HIGHTEC__',
@@ -342,25 +339,28 @@ void isr (void)
   ];
 
   const objs = cFiles.map((f, i) => `${buildRel}/${i}_${path.basename(f, '.c')}.o`);
+  const dbFile = path.join(buildAbs, 'compile_commands.json');
+  const db = JSON.stringify(cFiles.map((src, i) => ({
+    directory: projectRoot,
+    file: path.resolve(projectRoot, src),
+    arguments: [aurixToolchain.gccExe, ...opts, '-c', src, '-o', objs[i]],
+  })));
+  if (!fs.existsSync(dbFile) || fs.readFileSync(dbFile, 'utf8') !== db) fs.writeFileSync(dbFile, db);
+  if (autoSyncCppProperties) {
+    syncCppProperties(projectRoot, aurixToolchain, incDirs, ['__HIGHTEC__'], label, buildRel);
+  }
   const env = {
     ...process.env,
     PATH: aurixToolchain.gccBinDir + path.delimiter + (process.env.PATH || ''),
   };
 
-  const sigPath = path.join(buildAbs, '.build_sig');
-  const sig = JSON.stringify({ cpu, cFiles, incDirs, libFiles, lslPath, root: aurixToolchain.root, bmhdFix: 1 });
-  const sigChanged = !fs.existsSync(sigPath) || fs.readFileSync(sigPath, 'utf8') !== sig;
-  if (forceRebuild || sigChanged) {
-    fs.writeFileSync(sigPath, sig, 'utf8');
-  }
-
-  const dirtyFlags = cFiles.map((src, i) => {
-    if (forceRebuild || sigChanged) return true;
-    const objAbs = path.join(projectRoot, objs[i]);
-    const srcAbs = path.join(projectRoot, src);
-    if (!fs.existsSync(objAbs)) return true;
-    return fs.statSync(srcAbs).mtimeMs > fs.statSync(objAbs).mtimeMs;
+  const stem = `${buildRel}/${label.toLowerCase()}_app`;
+  const cache = planBuild({
+    projectRoot, buildRel, stem, forceRebuild, reuseSdk, onLog,
+    sources: cFiles, objects: objs, linkInputs: [lslPath, ...libFiles],
+    signature: { cpu, opts, cFiles, libFiles, lslPath, gcc: aurixToolchain.gccExe, bmhdFix: 1, sectionMapping: 1 },
   });
+  const { dirtyFlags } = cache;
   const dirtyCount = dirtyFlags.filter(Boolean).length;
   const total = cFiles.length;
   const diagnostics = [];
@@ -377,7 +377,7 @@ void isr (void)
     report(6, `增量编译：需编译 ${dirtyCount}/${total} 个文件...`);
     onLog(`[6%] 正在编译 ${dirtyCount}/${total} 个文件（并发度 ${concurrency}）...`);
     const workers = Math.max(1, Math.min(concurrency, dirtyCount));
-    await Promise.all(
+    await cache.runWorkers(
       Array.from({ length: workers }, async () => {
         while (nextIdx < total && errors < 5) {
           if (cancelToken && cancelToken.isCancellationRequested) throw new CancelledError();
@@ -391,7 +391,7 @@ void isr (void)
           let compileSrc = src;
           const rawText = fs.readFileSync(path.join(projectRoot, src), 'latin1');
           const needsPragmaFix = /^[ \t]*#[ \t]*pragma[ \t]+section[ \t]+all\b/m.test(rawText);
-          const needsBmhdFix =
+          const needsBmhdFix = variant === 'TC26B' &&
             path.basename(src).toLowerCase() === 'ifxcpu_cstart0.c' &&
             /0x00000000u,\s*\/\*\s*STADBM/i.test(rawText) &&
             /0x791eb864u/i.test(rawText);
@@ -401,7 +401,7 @@ void isr (void)
             const compatRel = `${buildRel}/compat/${j}_${path.basename(src)}`;
             let patched = rawText;
             if (needsPragmaFix) {
-              patched = patched.replace(/^([ \t]*#[ \t]*pragma[ \t]+section[ \t]+all\b[^\r\n]*)/gm, '// $1');
+              patched = translateSections(patched, variant);
             }
             if (needsBmhdFix) {
               // TC26x BootROM requires valid uncached STADABM=0xA0000020 + matching IEEE CRC32
@@ -415,7 +415,7 @@ void isr (void)
           }
           const res = await spawnSimple(
             aurixToolchain.gccExe,
-            [...opts, '-c', compileSrc, '-o', obj],
+            [...opts, ...(reuseSdk ? ['-fdebug-prefix-map=' + path.resolve(projectRoot) + '=.'] : []), '-MMD', '-MP', '-MF', obj + '.d', '-c', compileSrc, '-o', obj],
             {
               cwd: projectRoot,
               env,
@@ -426,8 +426,15 @@ void isr (void)
               },
               onLine: (line) => {
                 if (!line.trim()) return;
-                const d = parseGccDiagLine(line, projectRoot);
-                if (d) diagnostics.push(d);
+                const d = parseGccLine(line, projectRoot);
+                if (d) {
+                  if (d.file === path.resolve(projectRoot, compileSrc)) d.file = path.resolve(projectRoot, src);
+                  if (d.file === path.join(buildAbs, 'sf_vectors.h') && d.line >= 7) {
+                    d.file = isrConfig;
+                    d.line -= 7;
+                  }
+                  diagnostics.push(d);
+                }
                 if (/\berror:/i.test(line)) onLog(line);
               },
             }
@@ -438,6 +445,7 @@ void isr (void)
             errors++;
             onLog(`[错误] 编译失败: ${src} (exit ${res.code})`);
           } else {
+            cache.compiled(j);
             report(pct, `编译 (${completed}/${total}) ${path.basename(src)}`);
             if (pct >= lastLoggedPct + 10 || completed === total) {
               lastLoggedPct = pct;
@@ -459,50 +467,57 @@ void isr (void)
     throw err;
   }
 
-  const stem = `${buildRel}/${label.toLowerCase()}_app`;
   const elfAbs = path.join(projectRoot, `${stem}.elf`);
   const hexAbs = path.join(projectRoot, `${stem}.hex`);
 
-  report(88, `正在链接生成 ${label} ELF...`);
-  onLog(`[88%] 正在链接 ${stem}.elf ...`);
-  const rspPath = path.join(buildAbs, 'link.rsp');
-  fs.writeFileSync(rspPath, [...objs, ...libFiles].map((f) => `"${f}"`).join('\n') + '\n', 'utf8');
+  if (cache.skipLink) {
+    report(95, 'ELF/HEX 均为最新，跳过链接');
+    onLog('[95%] 增量检查：ELF 与 HEX 均为最新，跳过链接与转档。');
+  } else {
+    report(88, `正在链接生成 ${label} ELF...`);
+    onLog(`[88%] 正在链接 ${stem}.elf ...`);
+    const rspPath = path.join(buildAbs, 'link.rsp');
+    fs.writeFileSync(rspPath, [...objs, ...libFiles].map((f) => `"${f}"`).join('\n') + '\n', 'utf8');
 
-  const linkRes = await spawnSimple(
-    aurixToolchain.gccExe,
-    [
-      archFlag,
-      '-nocrt0',
-      '-T',
-      lslPath.replaceAll('\\', '/'),
-      `-Wl,--gc-sections,-Map=${stem}.map`,
-      `@${buildRel}/link.rsp`,
-      '-lm',
-      '-o',
-      `${stem}.elf`,
-    ],
-    {
-      cwd: projectRoot,
-      env,
-      cancelToken,
-      onLine: (l) => { if (l.trim()) onLog(l); },
+    const linkRes = await spawnSimple(
+      aurixToolchain.gccExe,
+      [
+        archFlag,
+        '-nocrt0',
+        '-T',
+        lslPath.replaceAll('\\', '/'),
+        `-Wl,--gc-sections,-Map=${stem}.map`,
+        `@${buildRel}/link.rsp`,
+        '-lm',
+        '-o',
+        `${stem}.elf`,
+      ],
+      {
+        cwd: projectRoot,
+        env,
+        cancelToken,
+        onLine: (l) => { if (l.trim()) onLog(l); },
+      }
+    );
+    if (linkRes.code !== 0) {
+      const err = new Error(`AURIX ${label} 链接失败 (exit ${linkRes.code})`);
+      err.diagnostics = diagnostics;
+      throw err;
     }
-  );
-  if (linkRes.code !== 0) {
-    const err = new Error(`AURIX ${label} 链接失败 (exit ${linkRes.code})`);
-    err.diagnostics = diagnostics;
-    throw err;
-  }
 
-  report(94, `正在生成 ${label} HEX 固件...`);
-  const ocRes = await spawnSimple(
-    aurixToolchain.objcopyExe,
-    ['-O', 'ihex', `${stem}.elf`, `${stem}.hex`],
-    { cwd: projectRoot, env, cancelToken, onLine: (l) => { if (l.trim()) onLog(l); } }
-  );
-  if (ocRes.code !== 0 || !fs.existsSync(hexAbs)) {
-    throw new Error(`tricore-elf-objcopy 生成 HEX 失败 (exit ${ocRes.code})`);
+    report(94, `正在生成 ${label} HEX 固件...`);
+    const ocRes = await spawnSimple(
+      aurixToolchain.objcopyExe,
+      ['-O', 'ihex', ...(variant === 'TC26B' ? [] : ['-R', '.bmhd*']), `${stem}.elf`, `${stem}.hex`],
+      { cwd: projectRoot, env, cancelToken, onLine: (l) => { if (l.trim()) onLog(l); } }
+    );
+    if (ocRes.code !== 0 || !fs.existsSync(hexAbs)) {
+      throw new Error(`tricore-elf-objcopy 生成 HEX 失败 (exit ${ocRes.code})`);
+    }
+
   }
+  if (variant === 'TC38A') verifyTc387Hex(hexAbs);
+  cache.commit();
 
   const hexKB = (fs.statSync(hexAbs).size / 1024).toFixed(1);
   report(100, `${label} 编译完成 (${hexKB} KB HEX)`);
@@ -515,10 +530,13 @@ void isr (void)
     hexPath: hexAbs,
     elfPath: elfAbs,
     diagnostics,
+    stats: { total, compiled: dirtyCount, reused: cache.reused, linked: !cache.skipLink },
   };
 }
 
 async function runAurixFlash({
+  autoSyncCppProperties = true,
+  reuseSdk = true,
   projectRoot,
   aurixToolchain,
   concurrency = 6,
@@ -531,6 +549,8 @@ async function runAurixFlash({
   }
   const report = (p, msg) => onProgress({ percent: Math.max(0, Math.min(100, Math.round(p))), message: msg });
   const buildRes = await runAurixBuild({
+    autoSyncCppProperties,
+    reuseSdk,
     projectRoot,
     aurixToolchain,
     concurrency,
@@ -540,7 +560,7 @@ async function runAurixFlash({
   });
 
   report(50, '正在启动 AURIXFlasher 连接芯片...');
-  onLog('[50%] 正在调用 AURIXFlasher 烧录并校验（UCB 保护关闭，安全模式）...');
+  onLog('[50%] 正在调用 AURIXFlasher 烧录并校验（不写入 UCB）...');
 
   const res = await spawnSimple(
     aurixToolchain.flasherExe,
@@ -589,7 +609,10 @@ async function runAurixCheck({ aurixToolchain, onProgress = () => {}, onLog = ()
 }
 
 module.exports = {
+  findBundledGnucLsl,
+  translateSections,
   resolveAurixToolchain,
+  inspectAurixRoot,
   detectAurixCpu,
   runAurixBuild,
   runAurixFlash,

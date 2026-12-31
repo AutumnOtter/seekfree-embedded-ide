@@ -1,0 +1,162 @@
+'use strict';
+
+const vscode = require('vscode');
+const fs = require('fs');
+const path = require('path');
+const { decode } = require('./diagnostics');
+const { formatKB } = require('./runner');
+const { detectAurixCpu, findBundledGnucLsl } = require('./aurix');
+
+function item(label, icon, description, action, tooltip, ...args) {
+  const row = new vscode.TreeItem(label);
+  row.iconPath = new vscode.ThemeIcon(icon);
+  row.description = description;
+  row.tooltip = tooltip || label;
+  if (action) row.command = { command: 'seekfree.' + action, title: label, arguments: args };
+  return row;
+}
+
+function group(label, icon, children, expanded = true) {
+  const row = item(label, icon);
+  row.id = icon;
+  row.collapsibleState = expanded ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed;
+  row.children = children;
+  return row;
+}
+
+function encodingRow(root) {
+  const uri = vscode.window.activeTextEditor?.document.uri;
+  if (uri?.scheme !== 'file' || !/\.[chs]$/i.test(uri.fsPath) ||
+      !uri.fsPath.toLowerCase().startsWith(root.toLowerCase() + path.sep)) return;
+  try {
+    if (fs.statSync(uri.fsPath).size > 2 * 1024 * 1024) return;
+    const data = fs.readFileSync(uri.fsPath);
+    const name = data.every((b) => b < 128) ? 'ASCII' : decode(data).encoding;
+    return item('源码编码', 'symbol-string', name, 'encoding',
+      path.basename(uri.fsPath) + ' · 根据磁盘内容推测。若注释乱码，点击后选择“通过编码重新打开”。');
+  } catch { /* Editor may hold a deleted file. */ }
+}
+
+function resultRows(last) {
+  if (!last) return [];
+  const { status, icon, result, problems = [], seconds } = last;
+  const rows = [item(status, icon, seconds && seconds + ' s', 'showOutput')];
+  const parts = result?.core === 'dual' ? [result.cm7_0, result.cm7_1] : [result];
+  for (const part of parts) {
+    if (!part?.stats) continue;
+    const { compiled, total, reused, linked } = part.stats;
+    const prefix = parts.length > 1 ? part.core.toUpperCase() + ' · ' : '';
+    rows.push(item(prefix + '编译 ' + compiled + '/' + total, 'pulse',
+      reused ? '跨例程复用 ' + reused : linked ? '已链接' : '跳过链接', 'showOutput', part.hexPath));
+    if (part.sizeInfo) {
+      for (const [label, key] of [['Flash', 'flash'], ['RAM', 'ram']]) {
+        const used = part.sizeInfo[key + 'Bytes'];
+        const max = part.sizeInfo[key + 'Total'];
+        const pct = max ? 100 * used / max : 0;
+        const n = Math.min(8, Math.round(pct * 0.08));
+        rows.push(item(label + '  ' + formatKB(used), 'graph',
+          max ? '▰'.repeat(n) + '▱'.repeat(8 - n) + ' ' + pct.toFixed(1) + '%' : '',
+          'showOutput', prefix + label + (max ? ' / ' + formatKB(max) : '')));
+      }
+    } else if (part.hexPath) {
+      rows.push(item(path.basename(part.hexPath), 'file-binary', '', 'showOutput', part.hexPath));
+    }
+  }
+  if (problems.length) {
+    const sorted = problems.slice().sort((a, b) => a.severity.localeCompare(b.severity));
+    for (const d of sorted.slice(0, 8)) {
+      rows.push(item(d.message.split('\n')[0], d.severity, path.basename(d.file) + ':' + (d.line + 1),
+        'goToProblem', d.file + '\n' + d.message, d));
+    }
+    if (problems.length > 8) rows.push(item('查看全部 ' + problems.length + ' 条诊断', 'list-unordered', '', 'problems'));
+  }
+  return [group('最近任务', 'history', rows)];
+}
+
+function toolReport({ root, family, tool, cfg, chip }) {
+  const tc = family === 'aurix';
+  const setting = tc ? 'aurixStudioRoot' : 'toolchainRoot';
+  const lines = ['[离线检查] ' + chip + ' · ' + root, 'seekfree.' + setting + ' = ' + (cfg[setting] || '自动查找')];
+  if (!tool) {
+    lines.push('未找到可用工具链，请点击“选择工具目录”。', tc
+      ? '请选择含 tools/Compilers/tricore-gcc* 的 AURIX Studio 安装目录。'
+      : '请检查 ArmTools/gcc、ArmTools/openocd 及 ' + (family === 'cyt2bl3'
+        ? 'scripts/target/traveo2_be_4m.cfg。' : 'Seekfree_GCC/config.json 和 cm7.ld。'));
+    return lines;
+  }
+  lines.push('实际目录 ' + tool.root + ' · ' + tool.source);
+  const checks = [['GCC', tool.gccExe], ['objcopy', tool.objcopyExe]];
+  if (tc) {
+    const local = path.join(root, 'Lcf_Gnuc_Tricore_Tc.lsl');
+    const { variant } = detectAurixCpu(root);
+    checks.push(['GNU 链接脚本', fs.existsSync(local) ? local : variant && findBundledGnucLsl(tool.root, variant)],
+      ['AURIXFlasher（下载需要）', tool.flasherExe]);
+  } else {
+    checks.push(['size', tool.sizeExe], ['GDB', tool.gdbExe], ['OpenOCD', tool.openocdExe]);
+    if (family === 'cyt4bb7') checks.push(['构建配置', tool.configJsonPath], ['链接脚本', tool.linkerScriptPath]);
+    else checks.push(['目标配置', path.join(tool.openocdScriptsDir, 'target/traveo2_be_4m.cfg')]);
+  }
+  for (const [name, file] of checks) {
+    lines.push(file && fs.existsSync(file) ? '[已找到] ' + name + ' · ' + file : '[缺失] ' + name + '，请检查工具目录及芯片配置。');
+  }
+  return lines;
+}
+
+function createDashboard(context, state, pin, buildFlash) {
+  const changed = new vscode.EventEmitter();
+  const history = new Map();
+  const key = (root, core) => root + '|' + core;
+  function rows() {
+    const { root, family, chip, tool, pinned, cfg, projects, chipName } = state();
+    const result = [];
+    if (root) {
+      const canSwitch = family === 'cyt4bb7';
+      const core = canSwitch ? cfg.targetCore : family === 'cyt2bl3' ? 'cm4' : '';
+      result.push(item(path.basename(root), pinned ? 'pin' : 'folder-opened', pinned ? '固定' : '跟随', 'selectProject', root),
+        item(chip, 'circuit-board', core === 'dual' ? '双核' : core.toUpperCase(), canSwitch && 'selectCore'),
+        item('工具链检查', tool ? 'pass' : 'warning', tool ? path.basename(tool.root) : '未找到', 'toolchainStatus',
+          '仅检查本地文件，不连接开发板\n' + (tool?.root || '')),
+        item('选择工具目录', 'folder', '', 'selectToolchain'));
+      const encoding = encodingRow(root);
+      if (encoding) result.push(encoding);
+      result.push(group('常用操作', 'tools', [
+        item('编译', 'play', 'F7', 'build'),
+        item('全量重编', 'refresh', '', 'rebuild'),
+        item('下载并校验…', 'cloud-download', 'F8', 'confirmFlash', root, root, core),
+        item('检测下载器', 'plug', '', 'check'),
+        ...(!core ? [] : [item('生成调试配置', 'debug-alt', '', 'setupDebug')]),
+      ]), ...resultRows(history.get(key(root, core))));
+    } else {
+      result.push(item('选择逐飞例程', 'folder-opened', '', 'selectProject'));
+    }
+    const targets = projects();
+    result.push(group('工作区例程 · ' + targets.length, 'list-tree', () => [
+      item('自动跟随编辑器', 'sync', '', 'pinProject'),
+      ...targets.map((p) => item(path.basename(p), p === root ? 'check' : 'folder', chipName(p), 'pinProject', p, p)),
+    ], !root || targets.length <= 6));
+    return result;
+  }
+  const provider = {
+    onDidChangeTreeData: changed.event,
+    getChildren: (el) => !el ? rows() : typeof el.children === 'function' ? el.children() : el.children,
+    getTreeItem: (el) => el,
+  };
+  const register = (name, handler) => vscode.commands.registerCommand('seekfree.' + name, handler);
+  context.subscriptions.push(changed, vscode.window.registerTreeDataProvider('seekfree.dashboard', provider),
+    register('pinProject', (p) => (!p || state().projects().includes(p)) && pin(p)),
+    register('encoding', () => vscode.commands.executeCommand('workbench.action.editor.changeEncoding')),
+    register('problems', () => vscode.commands.executeCommand('workbench.actions.view.problems')),
+    register('goToProblem', (d) => vscode.window.showTextDocument(vscode.Uri.file(d.file), {
+      selection: new vscode.Range(d.line, d.col, d.line, d.col + 1),
+    })),
+    register('confirmFlash', buildFlash));
+  return {
+    refresh: () => changed.fire(),
+    update(root, core, data) {
+      history.set(key(root, core), data);
+      changed.fire();
+    },
+  };
+}
+
+module.exports = { createDashboard, toolReport };

@@ -13,7 +13,7 @@ function exeName(base) {
  * Inspect a directory to verify it is a valid portable Seekfree toolchain root
  * containing ArmTools (gcc + openocd) and Seekfree_GCC (config.json + cm7.ld).
  */
-function inspectToolchainRoot(rootDir) {
+function inspectToolchainRoot(rootDir, family = 'cyt4bb7') {
   if (!rootDir || typeof rootDir !== 'string') {
     return null;
   }
@@ -39,8 +39,7 @@ function inspectToolchainRoot(rootDir) {
     sizeExe,
     gdbExe,
     openocdExe,
-    configJsonPath,
-    linkerScriptPath,
+    ...(family === 'cyt2bl3' ? [path.join(openocdScriptsDir, 'target/traveo2_be_4m.cfg')] : [configJsonPath, linkerScriptPath]),
   ];
 
   for (const file of required) {
@@ -123,6 +122,7 @@ function collectAncestorCandidates(startDir, maxLevels = 5) {
  *   5. Ancestor search from active project & workspace folders
  */
 function resolveToolchain({
+  family,
   configuredRoot,
   savedRoot,
   extensionPath,
@@ -170,7 +170,7 @@ function resolveToolchain({
       continue;
     }
     seen.add(normalized);
-    const info = inspectToolchainRoot(item.dir);
+    const info = inspectToolchainRoot(item.dir, family);
     if (info) {
       return {
         ...info,

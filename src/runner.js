@@ -3,6 +3,8 @@
 const fs = require('fs');
 const path = require('path');
 const cp = require('child_process');
+const { lineReader, parseGccLine } = require('./diagnostics');
+const { planBuild } = require('./buildCache');
 const crypto = require('crypto');
 
 const EXPECTED_BOOT_BACKUP_SHA256 =
@@ -45,31 +47,16 @@ function spawnAsync(exe, args, { cwd, env, onLine, cancelToken, trackChild }) {
 
     let stdout = '';
     let stderr = '';
-    let outBuf = '';
-    let errBuf = '';
-
-    const flushLines = (buf, streamName) => {
-      const lines = buf.split(/\r\n|\n|\r/);
-      const rest = lines.pop() || '';
-      if (onLine) {
-        for (const line of lines) {
-          onLine(line, streamName);
-        }
-      }
-      return rest;
-    };
-
-    child.stdout.on('data', (chunk) => {
-      const text = chunk.toString('utf8');
-      stdout += text;
-      outBuf = flushLines(outBuf + text, 'stdout');
+    const out = lineReader((line) => {
+      stdout += line + '\n';
+      onLine?.(line, 'stdout');
     });
-
-    child.stderr.on('data', (chunk) => {
-      const text = chunk.toString('utf8');
-      stderr += text;
-      errBuf = flushLines(errBuf + text, 'stderr');
+    const err = lineReader((line) => {
+      stderr += line + '\n';
+      onLine?.(line, 'stderr');
     });
+    child.stdout.on('data', out);
+    child.stderr.on('data', err);
 
     let cancelDisp = null;
     if (cancelToken && typeof cancelToken.onCancellationRequested === 'function') {
@@ -89,29 +76,14 @@ function spawnAsync(exe, args, { cwd, env, onLine, cancelToken, trackChild }) {
 
     child.on('close', (code) => {
       if (cancelDisp) cancelDisp.dispose();
-      if (outBuf && onLine) onLine(outBuf, 'stdout');
-      if (errBuf && onLine) onLine(errBuf, 'stderr');
+      out();
+      err();
       if (cancelToken && cancelToken.isCancellationRequested) {
         return reject(new CancelledError());
       }
       resolve({ code: code ?? 1, stdout, stderr });
     });
   });
-}
-
-function parseGccLine(line, projectRoot) {
-  const m = line.match(/^(.+?):(\d+):(\d+):\s+(fatal error|error|warning):\s+(.*)$/);
-  if (!m) {
-    return null;
-  }
-  const [, rawFile, lineStr, colStr, severity, message] = m;
-  return {
-    file: path.resolve(projectRoot, rawFile),
-    line: Math.max(0, parseInt(lineStr, 10) - 1),
-    col: Math.max(0, parseInt(colStr, 10) - 1),
-    severity: severity === 'warning' ? 'warning' : 'error',
-    message: message.trim(),
-  };
 }
 
 function parseArmSize(output) {
@@ -171,7 +143,15 @@ function formatMemBar(usedBytes, totalBytes, width = 20) {
   };
 }
 
+const { cm4Config, cm4Linker, cm4Commands, cm4Target } = require('./cyt2bl3');
+
 const CORE_PROFILES = {
+  cm4: {
+    id: 'cm4', label: 'CM4', buildRel: 'build-gcc-cm4',
+    stemName: 'cyt2bl3_cm4', entryFile: 'user/main_cm4.c',
+    flashStart: 0x10080000, flashEnd: 0x10410000,
+    expectedMsp: 0x08080000, excludePattern: 'cm7',
+  },
   cm7_0: {
     id: 'cm7_0',
     label: 'CM7_0',
@@ -181,7 +161,6 @@ const CORE_PROFILES = {
     flashStart: 0x10080000,
     flashEnd: 0x10280000,
     expectedMsp: 0x28080000,
-    hexPrefix: '1008',
     excludePattern: 'cm7_1',
   },
   cm7_1: {
@@ -193,12 +172,16 @@ const CORE_PROFILES = {
     flashStart: 0x10280000,
     flashEnd: 0x10410000,
     expectedMsp: 0x280c0000,
-    hexPrefix: '1028',
     excludePattern: 'cm7_0',
   },
 };
 
 function getLinkerScriptForCore(projectRoot, toolchain, profile) {
+  if (profile.id === 'cm4') {
+    const file = path.join(projectRoot, profile.buildRel, 'cm4.ld');
+    writeIfChanged(file, cm4Linker);
+    return file;
+  }
   if (profile.id === 'cm7_0') {
     return toolchain.linkerScriptPath;
   }
@@ -247,61 +230,8 @@ function walkProjectFiles(absRoot, relPrefix, { excludePattern = 'cm7_1' } = {})
   return { cFiles, incDirs: [...incDirs].sort() };
 }
 
-function verifyBuiltHexVectorTable(hexFilePath, profile = CORE_PROFILES.cm7_0) {
-  const h = fs.readFileSync(hexFilePath, 'utf8').split(/\r?\n/);
-  if (!h[0] || h[0].slice(9, 13).toLowerCase() !== profile.hexPrefix) {
-    throw new Error(`${profile.label} Flash 起始地址校验失败（期望 0x${profile.hexPrefix}xxxx）`);
-  }
-  const v = Buffer.from(
-    h
-      .slice(1, 9)
-      .map((l) => l.slice(9, -2))
-      .join(''),
-    'hex'
-  );
-  if (v.length < 128 || v.readUInt32LE(0) !== profile.expectedMsp || !v.readUInt32LE(4)) {
-    throw new Error(`${profile.label} 启动向量表无效（MSP 或 Reset_Handler 异常）`);
-  }
-  for (let n = 4; n < 128; n += 4) {
-    const a = v.readUInt32LE(n);
-    if (a && (!(a & 1) || a < profile.flashStart + 1 || a >= profile.flashEnd)) {
-      throw new Error(`${profile.label} 中断向量表异常：偏移 ${n} 地址 0x${a.toString(16)}`);
-    }
-  }
-}
+const { verifyArmHex } = require('./hex');
 
-function verifyHexRecordsForCm7(hexFilePath, profile = CORE_PROFILES.cm7_0) {
-  const data = fs.readFileSync(hexFilePath, 'ascii').trim().split(/\r?\n/);
-  let bank = 0;
-  let hi = 0;
-  for (const l of data) {
-    const v = Buffer.from(l.slice(1), 'hex');
-    if (l[0] !== ':' || v.length !== v[0] + 5 || v.reduce((s, b) => s + b, 0) % 256) {
-      throw new Error(`${profile.label} HEX 文件格式或校验和错误`);
-    }
-    if (v[3] === 4) {
-      bank = v.readUInt16BE(4) * 65536;
-    } else if (v[3] === 0) {
-      const a = bank + v.readUInt16BE(1);
-      hi = Math.max(hi, a + v[0]);
-      if (a < profile.flashStart || hi > profile.flashEnd) {
-        throw new Error(
-          `${profile.label} HEX 地址超出合法 Flash 范围 (0x${profile.flashStart.toString(16)}-0x${profile.flashEnd.toString(16)})`
-        );
-      }
-    } else if (![1, 5].includes(v[3])) {
-      throw new Error(`不支持的 HEX 记录类型: ${v[3]}`);
-    }
-  }
-  if (!hi) {
-    throw new Error(`${profile.label} HEX 文件为空`);
-  }
-  return hi;
-}
-
-/**
- * Compile a Seekfree CYT4BB7 (CM7_0) project with real-time 0% -> 100% progress.
- */
 function writeIfChanged(filePath, content) {
   if (fs.existsSync(filePath) && fs.readFileSync(filePath, 'utf8') === content) {
     return;
@@ -309,57 +239,8 @@ function writeIfChanged(filePath, content) {
   fs.writeFileSync(filePath, content, 'utf8');
 }
 
-function parseDepFile(depFilePath, projectRoot) {
-  if (!fs.existsSync(depFilePath)) {
-    return null;
-  }
-  // Join backslash-newline continuations, then take ONLY the first rule line
-  // (ignoring -MP phony header-only lines that end with ':')
-  const joined = fs.readFileSync(depFilePath, 'utf8').replace(/\\\r?\n/g, ' ');
-  const firstRule = joined.split(/\r?\n/)[0] || '';
-  const colonIdx = firstRule.indexOf(':');
-  if (colonIdx === -1) {
-    return null;
-  }
-  const rhs = firstRule.slice(colonIdx + 1).trim();
-  if (!rhs) {
-    return [];
-  }
-  const parts = rhs.match(/(?:\\.|[^\s])+/g) || [];
-  return parts.map((p) => {
-    const unescaped = p.replace(/\\ /g, ' ');
-    return path.isAbsolute(unescaped) ? unescaped : path.resolve(projectRoot, unescaped);
-  });
-}
-
-function isObjectUpToDate(srcFile, objFile, depFile, projectRoot) {
-  const objAbs = path.resolve(projectRoot, objFile);
-  if (!fs.existsSync(objAbs)) {
-    return false;
-  }
-  const objMtime = fs.statSync(objAbs).mtimeMs;
-  const srcAbs = path.resolve(projectRoot, srcFile);
-  if (!fs.existsSync(srcAbs) || fs.statSync(srcAbs).mtimeMs > objMtime) {
-    return false;
-  }
-  const deps = parseDepFile(path.resolve(projectRoot, depFile), projectRoot);
-  if (!deps || deps.length === 0) {
-    return false;
-  }
-  for (const d of deps) {
-    try {
-      if (!fs.existsSync(d) || fs.statSync(d).mtimeMs > objMtime) {
-        return false;
-      }
-    } catch {
-      return false;
-    }
-  }
-  return true;
-}
-
 function resolveLibrariesPrefix(projectRoot) {
-  const candidates = ['../libraries', 'libraries', '../../libraries', '../../../libraries', '../../../../libraries'];
+  const candidates = ['libraries', '../libraries', '../../libraries', '../../../libraries', '../../../../libraries'];
   for (const rel of candidates) {
     const abs = path.resolve(projectRoot, rel);
     if (fs.existsSync(path.join(abs, 'zf_common')) || fs.existsSync(path.join(abs, 'sdk'))) {
@@ -376,24 +257,33 @@ function rewriteLibPath(p, libPrefix) {
   return p;
 }
 
-function syncCppProperties(projectRoot, toolchain, incDirs, defs) {
+function syncCppProperties(projectRoot, toolchain, incDirs, defs, chip, buildRel) {
   try {
     const vscodeDir = path.join(projectRoot, '.vscode');
     fs.mkdirSync(vscodeDir, { recursive: true });
     const propsPath = path.join(vscodeDir, 'c_cpp_properties.json');
+    const aurix = chip.startsWith('TC');
+    const name = 'Seekfree-' + chip + '-GCC';
+    let current;
+    if (fs.existsSync(propsPath)) {
+      current = JSON.parse(fs.readFileSync(propsPath, 'utf8'));
+      if (current.configurations?.length !== 1 || current.configurations[0].name !== name) return;
+    }
     const content = JSON.stringify(
       {
+        ...current,
         configurations: [
           {
-            name: 'Seekfree-CYT4BB7-GCC',
+            ...current?.configurations[0],
+            name,
             includePath: incDirs.map((d) =>
               path.isAbsolute(d) ? d.replaceAll('\\', '/') : '${workspaceFolder}/' + d.replaceAll('\\', '/')
             ),
-            defines: [...defs, '__no_init='],
+            defines: aurix ? defs : [...defs, '__no_init='],
             compilerPath: toolchain.gccExe.replaceAll('\\', '/'),
-            compileCommands: '${workspaceFolder}/build-gcc/compile_commands.json',
-            cStandard: 'gnu11',
-            intelliSenseMode: 'gcc-arm',
+            compileCommands: '${workspaceFolder}/' + buildRel + '/compile_commands.json',
+            cStandard: aurix ? 'gnu99' : 'gnu11',
+            ...(!aurix && { intelliSenseMode: 'gcc-arm' }),
           },
         ],
         version: 4,
@@ -407,38 +297,25 @@ function syncCppProperties(projectRoot, toolchain, incDirs, defs) {
   }
 }
 
-function isLinkUpToDate(projectRoot, stem, objs, linkerScriptPath) {
-  const elfAbs = path.join(projectRoot, `${stem}.elf`);
-  const hexAbs = path.join(projectRoot, `${stem}.hex`);
-  if (!fs.existsSync(elfAbs) || !fs.existsSync(hexAbs)) {
-    return false;
-  }
-  const hexMtime = fs.statSync(hexAbs).mtimeMs;
-  if (fs.existsSync(linkerScriptPath) && fs.statSync(linkerScriptPath).mtimeMs > hexMtime) {
-    return false;
-  }
-  for (const o of objs) {
-    const oAbs = path.resolve(projectRoot, o);
-    if (!fs.existsSync(oAbs) || fs.statSync(oAbs).mtimeMs > hexMtime) {
-      return false;
-    }
-  }
-  return true;
-}
-
 async function runBuildSingleCore({
   projectRoot,
   toolchain,
   core = 'cm7_0',
   concurrency = 6,
   forceRebuild = false,
+  reuseSdk = true,
   autoSyncCppProperties = true,
+  dualIndex,
   sourceDiscovery = 'auto',
   onProgress = () => {},
   onLog = () => {},
   cancelToken,
 }) {
-  const profile = CORE_PROFILES[core] || CORE_PROFILES.cm7_0;
+  const profile = CORE_PROFILES[core];
+  if (!profile) throw new Error(`不支持的目标核：${core}`);
+  const isCm4 = profile.id === 'cm4';
+  const chip = isCm4 ? 'CYT2BL3' : 'CYT4BB7';
+  if (isCm4) sourceDiscovery = 'ewp';
   if (!fs.existsSync(path.join(projectRoot, profile.entryFile))) {
     throw new Error(`当前目录未找到 ${profile.label} 入口文件（${profile.entryFile}）`);
   }
@@ -449,16 +326,17 @@ async function runBuildSingleCore({
   };
 
   report(0, `初始化 ${profile.label} 构建环境...`);
-  onLog(`=== 编译开始 [CYT4BB7 ${profile.label} | 发现模式: ${sourceDiscovery}] ===`);
+  onLog(`=== 编译开始 [${chip} ${profile.label} | 发现模式: ${sourceDiscovery}] ===`);
   onLog(`例程目录: ${projectRoot}`);
   onLog(`工具目录: ${toolchain.root} (${toolchain.source})`);
 
-  const cfg = JSON.parse(fs.readFileSync(toolchain.configJsonPath, 'utf8'));
+  const libPrefix = resolveLibrariesPrefix(projectRoot);
+  const cfg = isCm4 ? cm4Config(projectRoot, libPrefix)
+    : JSON.parse(fs.readFileSync(toolchain.configJsonPath, 'utf8'));
   const coreDefs =
     profile.id === 'cm7_1'
       ? cfg.defs.map((d) => (d.startsWith('CY_CORE_CM7_0') ? d.replace('CY_CORE_CM7_0', 'CY_CORE_CM7_1') : d))
       : cfg.defs;
-  const libPrefix = resolveLibrariesPrefix(projectRoot);
   const incSet = new Set(cfg.inc.map((x) => rewriteLibPath(x, libPrefix)));
   const buildRel = profile.buildRel;
   const buildAbs = path.join(projectRoot, buildRel);
@@ -510,7 +388,7 @@ async function runBuildSingleCore({
   const files = [...fileSet];
 
   const opts = [
-    '-mcpu=cortex-m7',
+    isCm4 ? '-mcpu=cortex-m4' : '-mcpu=cortex-m7',
     '-mthumb',
     '-mfloat-abi=soft',
     '-ffreestanding',
@@ -526,13 +404,12 @@ async function runBuildSingleCore({
     ...resolvedInc.map((x) => '-I' + x),
   ];
 
-  const startupIdx = files.findIndex((f) => f.endsWith('/startup_cm7.S'));
-  if (startupIdx === -1) {
-    throw new Error('config.json 中缺少 startup_cm7.S');
-  }
+  const startupName = isCm4 ? 'startup_cm4.S' : 'startup_cm7.S';
+  const startupIdx = files.findIndex((f) => f.endsWith('/' + startupName));
+  if (startupIdx === -1) throw new Error(`缺少 GCC 启动文件 ${startupName}`);
   const startupAbs = path.resolve(projectRoot, files[startupIdx]);
   const asm = fs.readFileSync(startupAbs, 'utf8').replace(/^(\w+Handler):/gm, '.thumb_func\n$1:');
-  const patchedStartupRel = buildRel + '/startup_cm7.S';
+  const patchedStartupRel = buildRel + '/' + startupName;
   writeIfChanged(path.join(projectRoot, patchedStartupRel), asm);
   files[startupIdx] = patchedStartupRel;
 
@@ -664,31 +541,35 @@ void __wrap_clock_init(uint32_t clock)
     arguments: [toolchain.gccExe, ...opts, '-c', f, '-o', objs[idx]],
   }));
   writeIfChanged(path.join(buildAbs, 'compile_commands.json'), JSON.stringify(compileDb, null, 2));
-  if (autoSyncCppProperties && profile.id === 'cm7_0') {
-    syncCppProperties(projectRoot, toolchain, resolvedInc, coreDefs);
+  if (dualIndex) {
+    // Prefer CM7_0 for shared files, but index the second core's own entry and ISR with CM7_1 flags.
+    for (const entry of compileDb) {
+      if (!dualIndex.entries.has(entry.file)) dualIndex.entries.set(entry.file, entry);
+    }
+    if (core === 'cm7_0') {
+      dualIndex.primary = { resolvedInc, coreDefs };
+    } else {
+      const combined = path.join(projectRoot, 'build-gcc', 'dual', 'compile_commands.json');
+      fs.mkdirSync(path.dirname(combined), { recursive: true });
+      writeIfChanged(combined, JSON.stringify([...dualIndex.entries.values()], null, 2));
+      if (autoSyncCppProperties) syncCppProperties(projectRoot, toolchain, dualIndex.primary.resolvedInc,
+        dualIndex.primary.coreDefs, chip, 'build-gcc/dual');
+    }
+  } else if (autoSyncCppProperties) {
+    syncCppProperties(projectRoot, toolchain, resolvedInc, coreDefs, chip, buildRel);
   }
 
-  // Check build signature for incremental compilation
-  const sigPath = path.join(buildAbs, '.build_sig');
-  const currentSig = JSON.stringify({
-    core: profile.id,
-    defs: coreDefs,
-    inc: resolvedInc,
-    toolchainRoot: toolchain.root,
-    sourceDiscovery,
-    projectClock, deviceLib,
-    files,
+  const stem = `${buildRel}/${profile.stemName}`;
+  const cache = planBuild({
+    projectRoot, buildRel, stem, forceRebuild, reuseSdk, onLog,
+    sources: files, objects: objs,
+    linkInputs: [linkerScriptPath, ...(deviceLib ? [deviceLib] : [])],
+    signature: {
+      core: profile.id, opts, gcc: toolchain.gccExe, sourceDiscovery,
+      projectClock, deviceLib, files, linkerScriptPath,
+    },
   });
-  const sigChanged = !fs.existsSync(sigPath) || fs.readFileSync(sigPath, 'utf8') !== currentSig;
-  if (forceRebuild || sigChanged) {
-    fs.writeFileSync(sigPath, currentSig, 'utf8');
-  }
-
-  const dirtyFlags = files.map((f, idx) => {
-    if (forceRebuild || sigChanged) return true;
-    // Always skip re-check for generated startup/clock_fix if already built under matching sig
-    return !isObjectUpToDate(f, objs[idx], deps[idx], projectRoot);
-  });
+  const { dirtyFlags, skipLink } = cache;
   const dirtyCount = dirtyFlags.filter(Boolean).length;
 
   let nextIdx = 0;
@@ -704,7 +585,7 @@ void __wrap_clock_init(uint32_t clock)
     onLog(`[5%] 增量编译：${dirtyCount}/${total} 个文件需要编译（并发度 ${concurrency}）...`);
 
     const workerCount = Math.max(1, Math.min(concurrency, dirtyCount));
-    await Promise.all(
+    await cache.runWorkers(
       Array.from({ length: workerCount }, async () => {
         while (nextIdx < total && errors < 5) {
           if (cancelToken && cancelToken.isCancellationRequested) {
@@ -723,7 +604,7 @@ void __wrap_clock_init(uint32_t clock)
 
           const res = await spawnAsync(
             toolchain.gccExe,
-            [...opts, '-MMD', '-MP', '-MF', depFile, '-c', srcFile, '-o', objFile],
+            [...opts, ...(reuseSdk ? ['-fdebug-prefix-map=' + path.resolve(projectRoot) + '=.'] : []), '-MMD', '-MP', '-MF', depFile, '-c', srcFile, '-o', objFile],
             {
               cwd: projectRoot,
               env,
@@ -750,6 +631,7 @@ void __wrap_clock_init(uint32_t clock)
             errors++;
             onLog(`[错误] 编译失败: ${srcFile} (exit ${res.code})`);
           } else {
+            cache.compiled(j);
             report(pct, `编译 (${completed}/${total}) ${shortName}`);
             if (pct >= lastLoggedPct + 10 || completed === total) {
               lastLoggedPct = pct;
@@ -777,14 +659,6 @@ void __wrap_clock_init(uint32_t clock)
     err.diagnostics = diagnostics;
     throw err;
   }
-
-  const stem = `${buildRel}/${profile.stemName}`;
-  const skipLink =
-    !forceRebuild &&
-    !sigChanged &&
-    dirtyCount === 0 &&
-    (!deviceLib || (fs.existsSync(path.join(projectRoot, stem + '.elf')) && fs.statSync(path.resolve(projectRoot, deviceLib)).mtimeMs <= fs.statSync(path.join(projectRoot, stem + '.elf')).mtimeMs)) &&
-    isLinkUpToDate(projectRoot, stem, objs, linkerScriptPath);
 
   if (skipLink) {
     report(95, 'ELF/HEX 均为最新，跳过链接...');
@@ -831,7 +705,7 @@ void __wrap_clock_init(uint32_t clock)
 
     // Objcopy -> HEX
     report(93, '正在生成 HEX 固件...');
-    onLog('[93%] 正在生成 cyt4bb7_cm7_0.hex ...');
+    onLog(`[93%] 正在生成 ${stem}.hex ...`);
     const objcopyRes = await spawnAsync(
       toolchain.objcopyExe,
       ['-O', 'ihex', `${stem}.elf`, `${stem}.hex`],
@@ -874,7 +748,8 @@ void __wrap_clock_init(uint32_t clock)
   // Verify startup vectors & Flash base
   report(98, `校验 ${profile.label} 启动向量表与 Flash 地址...`);
   const hexAbs = path.join(projectRoot, `${stem}.hex`);
-  verifyBuiltHexVectorTable(hexAbs, profile);
+  verifyArmHex(hexAbs, profile);
+  cache.commit();
 
   let summary = `${stem}.hex`;
   if (sizeInfo) {
@@ -897,6 +772,7 @@ void __wrap_clock_init(uint32_t clock)
     elfPath: path.join(projectRoot, `${stem}.elf`),
     sizeInfo,
     diagnostics,
+    stats: { total, compiled: dirtyCount, reused: cache.reused, linked: !cache.skipLink },
   };
 }
 
@@ -906,14 +782,17 @@ async function runBuild(options) {
     return runBuildSingleCore({ ...options, core });
   }
   const onProgress = options.onProgress || (() => {});
+  const dualIndex = { entries: new Map() };
   const res0 = await runBuildSingleCore({
     ...options,
+    dualIndex,
     core: 'cm7_0',
     onProgress: ({ percent, message }) =>
       onProgress({ percent: Math.round(percent * 0.5), message: `[CM7_0] ${message}` }),
   });
   const res1 = await runBuildSingleCore({
     ...options,
+    dualIndex,
     core: 'cm7_1',
     onProgress: ({ percent, message }) =>
       onProgress({ percent: 50 + Math.round(percent * 0.5), message: `[CM7_1] ${message}` }),
@@ -957,18 +836,55 @@ const FLASH_STAGE_LABELS = {
   62: '正在备份当前 M0+ 启动区...',
   67: '正在备份当前 M7 固件区...',
   72: '正在校验 M0+ 引导区...',
-  76: '正在擦除并写入 CM7_0 Flash...',
-  90: '正在回读校验 CM7_0 固件...',
+  76: '正在擦除并写入应用 Flash...',
+  90: '正在回读校验应用固件...',
   93: '正在写入并校验 M0+ 启动引导...',
   97: '校验通过，正在复位并运行...',
   100: '下载并校验完成',
 };
+
+async function runCm4OpenOcd({ projectRoot, toolchain, dapSerial, swdSpeedKHz,
+  onProgress, onLog, cancelToken, backupBeforeFlash }, image) {
+  const speed = Math.max(100, Math.min(4000, Math.round(Number(swdSpeedKHz) || 2000)));
+  const serial = dapSerial.trim();
+  if (serial && !/^[\w.-]+$/.test(serial)) throw new Error('下载器序列号格式无效。');
+  const cmds = cm4Commands(image, backupBeforeFlash);
+  onProgress({ percent: 55, message: '检查 CYT2BL3 芯片 ID (EA02)' });
+  const args = [
+    '-s', toolchain.openocdScriptsDir,
+    '-c', 'gdb_port disabled; tcl_port disabled; telnet_port disabled',
+    '-f', 'interface/cmsis-dap.cfg',
+    '-c', `transport select swd; adapter speed ${speed}` + (serial ? '; adapter serial ' + serial : ''),
+    '-f', cm4Target, '-c', cmds.join('; '),
+  ];
+  const lines = [];
+  const result = await spawnAsync(toolchain.openocdExe, args, {
+    cwd: projectRoot, env: makeChildEnv(path.dirname(toolchain.openocdExe)), cancelToken,
+    onLine(line) {
+      lines.push(line);
+      if (line.trim()) onLog(line);
+      if (image && /wrote \d+ bytes/i.test(line)) onProgress({ percent: 90, message: '回读校验 CM4 固件' });
+    },
+  });
+  const logPath = path.join(projectRoot, 'build-gcc-cm4', 'openocd.log');
+  fs.mkdirSync(path.dirname(logPath), { recursive: true });
+  const log = lines.join('\n');
+  fs.writeFileSync(logPath, log);
+  if (result.code !== 0) {
+    if (/Unexpected device/i.test(log)) throw new Error('芯片 ID 不匹配，预期 CYT2BL3 EA02，已中止。');
+    if (/Missing CYT2BL3/i.test(log)) throw new Error('未找到有效的 CYT2BL3 CM0+ 引导，已停止下载。');
+    throw new Error(classifyOpenOcdError(log, serial) || `CYT2BL3 操作失败，详见 ${logPath}`);
+  }
+  onProgress({ percent: 100, message: image ? 'CM4 已下载并校验' : 'CYT2BL3 检测通过' });
+  return { logPath };
+}
 
 /**
  * Check CMSIS-DAP & CYT4BB7 chip connection without modifying Flash.
  */
 async function runCheck({
   projectRoot,
+  core,
   toolchain,
   dapSerial = '',
   swdSpeedKHz = 2000,
@@ -981,6 +897,9 @@ async function runCheck({
     onProgress({ percent: p, message });
   };
 
+  if (core === 'cm4') {
+    return runCm4OpenOcd({ projectRoot, toolchain, dapSerial, swdSpeedKHz, onLog, onProgress, cancelToken });
+  }
   const swdSpeed = Math.max(100, Math.min(4000, Math.round(Number(swdSpeedKHz) || 2000)));
   report(10, '准备检测 CMSIS-DAP 与芯片连接...');
   onLog(`=== 检测连接 [CYT4BB7 SWD ${swdSpeed} kHz] ===`);
@@ -1092,6 +1011,7 @@ async function runCheck({
  */
 async function runFlash({
   mode = 'FLASH',
+  reuseSdk = true,
   core = 'cm7_0',
   projectRoot,
   toolchain,
@@ -1114,12 +1034,13 @@ async function runFlash({
     onProgress({ percent: p, message });
   };
 
+  if (mode !== 'FLASH' && core !== 'cm7_0') throw new Error('高级引导操作仅适用于 CYT4BB7 CM7_0。');
   const serial = (dapSerial || '').trim();
   const restore = mode === 'RESTORE_AND_FLASH';
   const installCm0Boot = mode === 'INSTALL_CM0_BOOT_AND_FLASH';
   const doBackup = Boolean(backupBeforeFlash || restore || installCm0Boot);
   const swdSpeed = Math.max(100, Math.min(4000, Math.round(Number(swdSpeedKHz) || 2000)));
-  const coreLabel = core === 'dual' ? '双核 CM7_0+CM7_1' : (CORE_PROFILES[core]?.label || 'CM7_0');
+  const coreLabel = core === 'dual' ? '双核 CM7_0+CM7_1' : CORE_PROFILES[core]?.label;
 
   onLog(`=== 下载开始 [核: ${coreLabel} | 模式: ${mode} | SWD: ${swdSpeed} kHz | 烧前备份: ${doBackup ? '开' : '关'}] ===`);
 
@@ -1140,6 +1061,7 @@ async function runFlash({
 
   // Phase 1: Rebuild latest firmware (0% -> 45%)
   const buildResult = await runBuild({
+    reuseSdk,
     projectRoot,
     toolchain,
     core,
@@ -1158,18 +1080,24 @@ async function runFlash({
   report(47, '校验 HEX 格式与地址范围...');
   const flashImages = [];
   if (core === 'dual') {
-    const hi0 = verifyHexRecordsForCm7(buildResult.cm7_0.hexPath, CORE_PROFILES.cm7_0);
-    const hi1 = verifyHexRecordsForCm7(buildResult.cm7_1.hexPath, CORE_PROFILES.cm7_1);
+    const hi0 = verifyArmHex(buildResult.cm7_0.hexPath, CORE_PROFILES.cm7_0);
+    const hi1 = verifyArmHex(buildResult.cm7_1.hexPath, CORE_PROFILES.cm7_1);
     flashImages.push({ rel: buildResult.cm7_0.hexRel, profile: CORE_PROFILES.cm7_0, hi: hi0 });
     flashImages.push({ rel: buildResult.cm7_1.hexRel, profile: CORE_PROFILES.cm7_1, hi: hi1 });
     onLog(`[48%] 双核 HEX 校验通过（CM7_0 至 0x${hi0.toString(16)}，CM7_1 至 0x${hi1.toString(16)}）`);
   } else {
     const prof = CORE_PROFILES[core] || CORE_PROFILES.cm7_0;
-    const hi = verifyHexRecordsForCm7(buildResult.hexPath, prof);
+    const hi = verifyArmHex(buildResult.hexPath, prof);
     flashImages.push({ rel: buildResult.hexRel, profile: prof, hi });
     onLog(`[48%] ${prof.label} HEX 校验通过（结束地址 0x${hi.toString(16)}）`);
   }
 
+  if (core === 'cm4') {
+    const res = await runCm4OpenOcd({
+      projectRoot, toolchain, dapSerial, swdSpeedKHz, onLog, onProgress, cancelToken, backupBeforeFlash,
+    }, buildResult.hexRel);
+    return { ...buildResult, ...res };
+  }
   fs.mkdirSync(path.join(projectRoot, 'build-gcc'), { recursive: true });
   report(49, '校验 M0+ 引导镜像完整性...');
   if (!fs.existsSync(toolchain.p7BackupBootPath)) {
@@ -1183,9 +1111,6 @@ async function runFlash({
   fs.writeFileSync(path.join(projectRoot, bootRel), bootBackup);
 
   const stamp = `build-gcc/backup_${Date.now()}`;
-  const firstImg = flashImages[0];
-  const backupSize = Math.ceil((firstImg.hi - firstImg.profile.flashStart) / 32768) * 32768;
-
   const cmds = [
     'echo __SF_PCT__:52',
     `adapter speed ${swdSpeed}`,
@@ -1200,7 +1125,10 @@ async function runFlash({
     cmds.push('echo __SF_PCT__:62');
     cmds.push(`dump_image ${stamp}_m0.bin 0x10000000 32768`);
     cmds.push('echo __SF_PCT__:67');
-    cmds.push(`dump_image ${stamp}_m7.bin 0x${firstImg.profile.flashStart.toString(16)} ${backupSize}`);
+    for (const { profile, hi } of flashImages) {
+      const size = Math.ceil((hi - profile.flashStart) / 32768) * 32768;
+      cmds.push(`dump_image ${stamp}_${profile.id}.bin 0x${profile.flashStart.toString(16)} ${size}`);
+    }
   }
 
   if (!fs.existsSync(toolchain.cm0BootHexPath)) {
@@ -1308,7 +1236,7 @@ async function runFlash({
             writeTickTimer = setInterval(() => {
               if (writeTickPct < 87) {
                 writeTickPct += 1;
-                report(writeTickPct, '正在擦除并写入 CM7_0 Flash...');
+                report(writeTickPct, `正在擦除并写入 ${coreLabel} Flash...`);
               }
             }, 350);
           } else if (pct >= 88) {
@@ -1376,6 +1304,8 @@ async function runFlash({
 }
 
 module.exports = {
+  spawnAsync,
+  syncCppProperties,
   CancelledError,
   runBuild,
   runFlash,

@@ -3,9 +3,39 @@
 > [!NOTE]
 > 当前版本为 **体验版（Preview）**，仍在持续迭代完善中。使用过程中遇到编译/下载报错、新版本逐飞库兼容问题或任何功能建议，欢迎通过文末渠道反馈！
 
-面向逐飞开源库打造的**极简、免系统环境变量** VS Code 嵌入式开发插件，让你彻底摆脱商业 IDE 许可证限制，在 VS Code 内完成一键编译、安全烧录与单步调试。
+面向逐飞开源库打造的**极简、免系统环境变量** VS Code 嵌入式开发插件，让你彻底摆脱商业 IDE 许可证限制，在 VS Code 内完成一键编译、下载与 CYT 系列单步调试。
 
-目前已支持 **英飞凌 TRAVEO II（CYT4BB7 单核 / 双核）** 与 **英飞凌 AURIX（TC264）** 两大平台。
+## 0.5.0 体验版
+
+支持逐飞 **TC387、TC264、CYT4BB7、CYT2BL3** 工程的 GCC 编译。保留插件 ID、F7 和 F8。旧版教程中的路径仅为示例，无需迁移现有工具或修改系统 PATH。
+
+- 在 VS Code 打开例程或上级目录。状态栏显示当前芯片和例程。单击例程名可以固定目标，切换编辑器不会改变编译和下载对象。选「自动跟随编辑器」解除固定。
+- 多例程且无活动源码时，先选择目标。CYT4BB7 可切换 CM7_0、CM7_1 或双核，CYT2BL3 自动选 CM4。AURIX 按 .cproject 和 iLLD 识别，缺失或冲突时停止构建。
+- 打开活动栏的 **Seekfree**，在「工作区例程」中单击例程即可固定目标。侧边栏显示本次编译数量、跨例程复用数量及错误位置。CYT 显示各核的 Flash 和 RAM 用量估算，AURIX 显示 HEX 文件名。「工具链检查」仅检查本机文件，「检测下载器」会尝试连接硬件。
+- 首次升级会重新编译。后续编译检查 GCC 依赖、链接脚本和库文件。失败或取消后保留已成功的编译单元，修复后重新检查变动并重新链接。工具、编译参数或源文件列表改变时可能触发全量重编。
+- 同一窗口内最多使用 48 MiB 的 SDK 目标文件缓存预算。只复用此前由该插件编译、芯片和参数匹配、依赖内容相同的 SDK 文件。全量重编会跳过缓存读取。若修改过工具链内部文件或自定义包含路径，可关闭 `seekfree.reuseSdk` 并执行全量重编。
+- 中文输出优先按 UTF-8 解码，失败时尝试 GB18030。侧边栏推测当前工程内不超过 2 MiB 的 C、H、S 文件编码。若注释乱码，单击「源码编码」，选择「通过编码重新打开」和 GBK。插件不会将源码另存或改写全局编码。
+- 编译时生成 `compile_commands.json`。双核模式额外生成 `build-gcc/dual/compile_commands.json`，共用文件优先 CM7_0，独有文件使用各自的宏。启用自动同步时仅创建或更新同名的单一 Seekfree 配置，跳过自定义名称、多配置或带注释的文件。使用 C/C++ 扩展时，建议直接打开例程根目录，或分别将各例程添加为工作区文件夹。
+- 本版验证范围为源码构建、链接、HEX 检查和 VS Code 命令。**未在实板上验证下载、上电启动、外设或调试。** F8 会写入硬件。首次使用前请核对芯片、例程、供电和引导，断开电机动力。
+
+### 逐飞例程验证
+
+下表汇总 0.4.0 和 0.5.0 的本机测试。各版本的具体范围见 [验证记录](VALIDATION.md)。
+
+| 目标 | 本机测试例程 | 输出路径 |
+| --- | --- | --- |
+| TC264 | E01 GPIO | `build-aurix/tc264_app.hex` |
+| TC387 | E01 GPIO、E02 UART、E12 中断、E14 内存分区 | `build-aurix/tc387_app.hex` |
+| CYT4BB7 | E01 GPIO、E13 IPC，两例均为双核 | `build-gcc/cyt4bb7_cm7_0.hex` 和 `build-gcc-cm7_1/cyt4bb7_cm7_1.hex` |
+| CYT2BL3 | E01 GPIO、E8_05 MT9V03X + IPS200 | `build-gcc-cm4/cyt2bl3_cm4.hex` |
+
+TC264 和 TC387 的 GCC 兼容副本会转换逐飞常用 RAM 分区指令。因此即使原始源码未改，固件也可能与 0.3.4 不同。TC264 E01 的 led_state 和 delay_time 已在映射文件中核对到 CPU0 DSRAM。
+
+TC387 使用 TC38A GNU 链接脚本和 `-mcpu=tc38xx`，下载用的 HEX 排除 BMHD/UCB，仅接受程序 Flash 地址。需已有可启动的引导配置。E12 中断服务核以 isr_config.h 的实际宏为准。兼容常见 cpuN_dsram、cpuN_psram 声明，优化器仍可能移除未使用的变量或空延时循环。
+
+CYT2BL3 使用随例程提供的 `iar/project_config/cyt2bl3.ewp` 选择库源文件，同时扫描 user、code，优先使用工程内的 libraries。采用逐飞默认 CM4 分区（Flash 起点 0x10080000，RAM 起点 0x08020000）。自定义分区请先核对链接脚本。下载仅适用于 EA02 和已有匹配 CM0+ 引导的开发板，入口检查不能保证引导会启动 CM4。禁止套用 CYT4BB7 引导。
+
+本地回归测试运行 `npm test`，打包运行 `npm run package`，均无需安装 npm 依赖。
 
 ---
 
@@ -31,8 +61,8 @@
   - 多重安全校验：向量表校验、HEX 地址范围校验、M0+ 引导区只读校验（日常下载不擦写 M0+）、烧录后回读校验。
 - **一键 `F5` 单步调试（Cortex-Debug）**
   - 一键生成 `.vscode/launch.json`（含「烧录并调试」与「附着实时查看变量 Attach」两种模式）及专用 OpenOCD 脚本，自动屏蔽其他核的 GDB 端口，避免误读 M0+ 旧值。
-- **AURIX TC264 开源编译与安全烧录**
-  - 自动识别 `user/cpu0_main.c` 工程，调用开源 `tricore-elf-gcc` 11 + 官方 GNU 链接脚本 + `AURIXFlasher`（默认 `-ucb off` 安全模式）。
+- **AURIX TC264 / TC387 编译与下载**
+  - 自动识别 `user/cpu0_main.c` 工程，调用开源 `tricore-elf-gcc` 11 + 官方 GNU 链接脚本 + `AURIXFlasher`（默认 `-ucb off`）。
   - 零修改用户源码自动兼容 `#pragma section all`、旧版库 `uint32` 重定义、`isr_config.h` 优先级 `0` 中断宏及 `BMHD0` 启动地址。
 - **绿色便携（零系统环境变量）**
   - 不依赖 Windows `PATH` 或任何系统环境变量，工具链目录可随时整体迁移到任意盘符（支持带空格路径），在插件右下角重新选择目录即可生效。
@@ -41,6 +71,8 @@
 
 ## 给 AI 助手的一键安装与配置提示词
 
+下面是主动安装时才使用的示例。只评估新版时，可直接在独立 VS Code 测试配置中加载源码，保留已有用户设置。
+
 如果你正在使用 **Antigravity / Codex / Claude Code / Cursor** 等 AI 编程助手，可以直接复制下面这段提示词发给它，让它帮你全自动下载、安装插件并配好本地工具链：
 
 ````markdown
@@ -48,13 +80,14 @@
 
 1. **拉取并安装插件**
    - 将仓库克隆到一个干净的便携目录（例如 `D:\Seekfree_Tools\seekfree-embedded-ide`，或询问我希望存放的路径）。
-   - 在仓库根目录执行 `node scripts/package-vsix.cjs` 打包生成 `.vsix`（零 npm 依赖，只需本机有 Node.js），再执行 `code --install-extension seekfree-cyt4bb7-ide-*.vsix --force` 安装到 VS Code，并用 `code --list-extensions --show-versions` 确认安装成功。
+   - 在仓库根目录执行 `node scripts/package-vsix.cjs` 打包生成 `.vsix`（零 npm 依赖，只需本机有 Node.js），再执行 `code --install-extension seekfree-cyt4bb7-ide-0.5.0.vsix --force` 安装到 VS Code，并用 `code --list-extensions --show-versions` 确认安装成功。
 
 2. **配置对应芯片的工具链（免系统环境变量）**
+   - **如果我要开发 CYT2BL3**，需要包含 ARM GCC、GDB 和英飞凌 OpenOCD（带 target/traveo2_be_4m.cfg）的 ArmTools，工程保留逐飞原有的 iar 与 libraries 目录。无需 CYT4BB7 的引导文件。
    - **如果我要开发 CYT4BB7**：
      - 帮我检查本机是否已有包含 `ArmTools/gcc`（ARM GNU Toolchain 13.3）、`ArmTools/openocd`（OpenOCD 0.12.0）、`Seekfree_GCC`（`config.json`、`cm7.ld`、`cm0_boot.hex`）与 `P7_backup/boot_before.bin` 的便携工具目录。
      - 如果还没有，请指导我下载/准备好上述目录；准备好后，将绝对路径写入 VS Code 用户设置 `settings.json` 的 `"seekfree.toolchainRoot"` 字段（不要写系统环境变量）。
-   - **如果我要开发 AURIX TC264**：
+   - **如果我要开发 AURIX TC264 或 TC387**：
      - 检查本机是否已安装英飞凌 `AURIX Development Studio`（默认位于 `C:\Infineon\AURIX-Studio-*`，需包含内置开源 `tools/Compilers/tricore-gcc*` 与 `tools/AurixFlasherSoftwareTool*\AURIXFlasher.exe`）。
      - 如果安装在自定义盘符，将该目录写入 VS Code 用户设置的 `"seekfree.aurixStudioRoot"`。
 
@@ -62,7 +95,7 @@
    - 检查 VS Code 是否已安装 `marus25.cortex-debug`，未安装时提醒我一键安装。
 
 4. **验证可用性**
-   - 让我指定一个本地逐飞 CYT4BB7 或 TC264 例程目录，试编译一次确认能成功生成 `.hex` 且无报错；完成后提醒我在 VS Code 中执行 `Ctrl+Shift+P` → `Reload Window`，即可用底部状态栏按钮或 `F7`（编译）/ `F8`（下载）开始开发。
+   - 让我指定一个本地逐飞例程目录，试编译一次确认能成功生成 `.hex` 且无报错；完成后提醒我在 VS Code 中执行 `Ctrl+Shift+P` → `Reload Window`，即可用底部状态栏按钮或 `F7`（编译）/ `F8`（下载）开始开发。
 ````
 
 ---
@@ -72,6 +105,8 @@
 | 芯片平台 | 识别标志 | 编译器 | 烧录工具 | 调试支持 |
 | --- | --- | --- | --- | --- |
 | **CYT4BB7** (`CM7_0` / `CM7_1` / 双核) | `user/main_cm7_0.c` 或 `main_cm7_1.c` | ARM GNU Toolchain 13.3 (`arm-none-eabi-gcc`) | OpenOCD 0.12.0 + CMSIS-DAP | `F5` Cortex-Debug + `arm-none-eabi-gdb` |
+| **CYT2BL3** (CM4) | `user/main_cm4.c` + 逐飞 EWP | ARM GNU Toolchain 13.3 | 英飞凌 OpenOCD + CMSIS-DAP | Cortex-Debug 配置 |
+| **AURIX TC387** | `user/cpu0_main.c` + TC38A / tc38x | TriCore GCC 11 | AURIXFlasher，UCB 关闭 | 规划中 |
 | **AURIX TC264** | `user/cpu0_main.c` | 开源 TriCore GCC 11 (`tricore-elf-gcc`) | `AURIXFlasher` (DAS / DAP miniWiggler) | 规划中 |
 
 ---
@@ -81,17 +116,17 @@
 ### 1. 安装插件（提供现成 `.vsix` 安装包）
 
 - **方式 A（推荐，直接安装 `.vsix` 安装包）**：
-  从本仓库右侧 **Releases** 下载最新的 `seekfree-cyt4bb7-ide-*.vsix`（约 38 KB），然后在 VS Code 中：
+  若已发布，从本仓库右侧 **Releases** 下载对应的 `seekfree-cyt4bb7-ide-*.vsix`，然后在 VS Code 中：
   - 图形界面：左侧「扩展 (Extensions)」面板右上角 `...` → **从 VSIX 安装 (Install from VSIX...)** → 选中 `.vsix` 文件；
   - 或命令行执行：
     ```powershell
-    code --install-extension seekfree-cyt4bb7-ide-0.3.4.vsix --force
+    code --install-extension seekfree-cyt4bb7-ide-0.5.0.vsix --force
     ```
 - **方式 B（从源码一键打包安装，零 npm 依赖）**：
   克隆仓库后双击 `install-to-vscode.bat`，或在终端执行：
   ```powershell
   node scripts/package-vsix.cjs
-  code --install-extension seekfree-cyt4bb7-ide-0.3.4.vsix --force
+  code --install-extension seekfree-cyt4bb7-ide-0.5.0.vsix --force
   ```
 安装完成后在 VS Code 中执行 `Ctrl+Shift+P` → `Reload Window`。
 
@@ -110,7 +145,7 @@
   └── P7_backup/
       └── boot_before.bin
   ```
-- **AURIX TC264**：本机安装英飞凌 `AURIX Development Studio` 后，插件会自动探测其内置的开源 `tricore-gcc` 与 `AURIXFlasher`（也可在设置 `seekfree.aurixStudioRoot` 手动指定）。
+- **AURIX TC264 / TC387**：本机安装英飞凌 `AURIX Development Studio` 后，插件会自动探测其内置的开源 `tricore-gcc` 与 `AURIXFlasher`（也可在设置 `seekfree.aurixStudioRoot` 手动指定）。
 
 ### 3. 日常使用快捷键
 
@@ -118,7 +153,7 @@
 | --- | --- |
 | `F7` / 底部 `编译` | 增量编译当前工程 |
 | `F8` / 底部 `下载` | 自动编译并安全烧录、校验、复位运行 |
-| 底部 `检测` | 检测下载器连接、芯片 ID 与 `HF0 / HF1 / HF2` 时钟状态 |
+| 底部 `检测` | CYT 检测芯片连接，CYT4BB7 另查时钟。AURIX 检测工具与设备列表 |
 | 右上角调试图标 / 命令面板 `生成单步调试配置` | 一键生成 `.vscode/launch.json`，随后按 `F5` 调试 |
 
 ---
@@ -127,7 +162,7 @@
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `seekfree.toolchainRoot` | `""` | CYT4BB7 便携工具根目录（留空自动探测） |
+| `seekfree.toolchainRoot` | `""` | CYT 系列便携工具根目录（留空自动探测） |
 | `seekfree.aurixStudioRoot` | `""` | AURIX Studio 安装目录（留空自动探测） |
 | `seekfree.targetCore` | `"cm7_0"` | CYT4BB7 目标核：`cm7_0` / `cm7_1` / `dual`（双核） |
 | `seekfree.sourceDiscovery` | `"auto"` | `auto` 自动递归扫描 `libraries/zf_*` 与 `user/code` 子目录；`config` 严格按 `config.json` |
@@ -136,7 +171,8 @@
 | `seekfree.dapSerial` | `""` | 可选：锁定指定 CMSIS-DAP 序列号 |
 | `seekfree.buildConcurrency` | `6` | 并行编译任务数 |
 | `seekfree.autoOpenOutput` | `true` | 开始编译/下载时自动展开底部输出面板（不抢占编辑器焦点） |
-| `seekfree.autoSyncCppProperties` | `true` | 编译时自动同步 `.vscode/c_cpp_properties.json` 与 `compile_commands.json` |
+| `seekfree.reuseSdk` | `true` | 当前窗口跨例程复用已编译的 SDK 文件 |
+| `seekfree.autoSyncCppProperties` | `true` | 编译时同步插件管理的 `.vscode/c_cpp_properties.json`。关闭后仍生成编译数据库 |
 
 ---
 
@@ -152,8 +188,14 @@ seekfree-ide-ext/
     ├── extension.js          # VS Code 状态栏、进度条、命令与问题面板入口
     ├── project.js            # 多芯片工程自动识别（CYT4BB7 / AURIX）
     ├── toolchain.js          # 免环境变量便携工具链定位
+    ├── dashboard.js          # 例程树、离线检查和构建信息
+    ├── diagnostics.js        # 中文输出及 GCC 诊断
+    ├── sdkCache.js           # 窗口内 SDK 文件复用
+    ├── buildCache.js         # GCC 头文件依赖与增量链接
+    ├── hex.js                # Intel HEX、向量与地址范围检查
+    ├── cyt2bl3.js            # 逐飞 CM4 工程、链接和 OpenOCD 参数
     ├── runner.js             # CYT4BB7 (CM7_0/CM7_1/双核) 编译、时钟修复与 OpenOCD 烧录
-    ├── aurix.js              # AURIX (TC264) TriCore GCC 编译与 AURIXFlasher 烧录
+    ├── aurix.js              # AURIX (TC264 / TC387) TriCore GCC 编译与 AURIXFlasher 烧录
     └── debug.js              # Cortex-Debug (launch.json) 与单核 GDB 端口配置生成器
 ```
 
@@ -167,7 +209,8 @@ seekfree-ide-ext/
 - [x] CYT4BB7 `CM7_1` 与双核联合编译烧录
 - [x] AURIX `TC264` 开源 TriCore GCC 编译与安全烧录
 - [ ] AURIX `TC377` 实机验证与适配
-- [ ] CYT2BL3（Cortex-M4）平台适配
+- [x] TC387 / CYT2BL3 例程编译与链接
+- [ ] 四平台实板下载、冷启动和外设回归
 - [ ] 集成轻量串口监视器
 
 ## 问题与意见反馈
@@ -177,7 +220,7 @@ seekfree-ide-ext/
 - **联系与反馈**：[a3187657152@gmail.com](mailto:a3187657152@gmail.com)
 - **GitHub Issues**：[提交 Issue](https://github.com/AutumnOtter/seekfree-embedded-ide/issues)
 
-反馈问题时如果能顺手附上 **芯片型号（CYT4BB7 / TC264）**、**例程名称** 以及底部 `Seekfree` 输出面板的报错日志，会更方便快速定位修复。
+反馈问题时如果能顺手附上 **芯片型号（CYT4BB7 / CYT2BL3 / TC264 / TC387）**、**例程名称** 以及底部 `Seekfree` 输出面板的报错日志，会更方便快速定位修复。
 
 ## License
 

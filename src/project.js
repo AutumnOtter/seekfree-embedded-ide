@@ -8,6 +8,7 @@ const SKIP_DIRS = new Set([
   '.vscode',
   'node_modules',
   'build-gcc',
+  'build-gcc-cm4',
   'build-gcc-cm7_1',
   'build-aurix',
   'build',
@@ -32,6 +33,9 @@ function getProjectFamily(dir) {
   ) {
     return 'cyt4bb7';
   }
+  if (fs.existsSync(path.join(dir, 'user', 'main_cm4.c'))) {
+    return 'cyt2bl3';
+  }
   if (fs.existsSync(path.join(dir, 'user', 'cpu0_main.c'))) {
     return 'aurix';
   }
@@ -44,7 +48,7 @@ function isSeekfreeProjectRoot(dir) {
 
 /**
  * Walk upward from any edited file (e.g. code/motor.c, user/cm7_0_isr.c, user/main_cm7_0.c)
- * to locate the owning Seekfree CYT4BB7 example directory.
+ * to locate the owning Seekfree example directory.
  */
 function findProjectRootFromFile(filePath, maxLevels = 6) {
   if (!filePath) {
@@ -73,9 +77,9 @@ function findProjectRootFromFile(filePath, maxLevels = 6) {
 }
 
 /**
- * Discover all Seekfree CYT4BB7 projects under open workspace folders (bounded depth).
+ * Discover all supported Seekfree projects under open workspace folders (bounded depth).
  */
-function discoverWorkspaceProjects(workspaceFolders, maxDepth = 4) {
+function discoverWorkspaceProjects(workspaceFolders, maxDepth = 6) {
   const found = [];
   const seen = new Set();
 
@@ -120,6 +124,15 @@ function discoverWorkspaceProjects(workspaceFolders, maxDepth = 4) {
   return found;
 }
 
+function selectRoot(pinned, editor, folders, list = discoverWorkspaceProjects) {
+  if (pinned) return isSeekfreeProjectRoot(pinned) ? pinned : null;
+  const active = findProjectRootFromFile(editor);
+  if (active) return active;
+  const projects = list(folders);
+  // Never silently download the first example in a multi-project workspace.
+  return projects.length === 1 && isSeekfreeProjectRoot(projects[0]) ? projects[0] : null;
+}
+
 function getProjectLabel(projectRoot) {
   if (!projectRoot) {
     return '未检测到例程';
@@ -128,6 +141,7 @@ function getProjectLabel(projectRoot) {
 }
 
 module.exports = {
+  selectRoot,
   getProjectFamily,
   isSeekfreeProjectRoot,
   findProjectRootFromFile,
