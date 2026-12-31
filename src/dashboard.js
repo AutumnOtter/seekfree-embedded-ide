@@ -98,6 +98,8 @@ function toolRows(current) {
   const cpp = completionStatus(current);
   return [
     item('全量重编', 'refresh', '', 'rebuild'),
+    item('调试自检', 'debug-breakpoint', '离线', 'debugCheck',
+      '检查已有 ELF 能否定位到当前工程入口。不会连接或复位开发板。'),
     item('检测下载器', 'plug', '', 'check', '尝试连接硬件，检测下载器'),
     current.family === 'aurix' && item('winIDEA 配置', 'debug-alt', 'TASKING', 'winIDEA',
       '打开官方调试配置面板，选择与目标板匹配的 .xjrf 工作区'),

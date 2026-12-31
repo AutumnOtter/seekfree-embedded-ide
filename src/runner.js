@@ -5,6 +5,7 @@ const path = require('path');
 const cp = require('child_process');
 const { lineReader, parseGccLine } = require('./diagnostics');
 const { planBuild } = require('./buildCache');
+const { needsSymbolCopy } = require('./debugSymbols');
 const crypto = require('crypto');
 
 const EXPECTED_BOOT_BACKUP_SHA256 =
@@ -560,6 +561,7 @@ void __wrap_clock_init(uint32_t clock)
   }
 
   const stem = `${buildRel}/${profile.stemName}`;
+  const relativeDebugPaths = reuseSdk || needsSymbolCopy(projectRoot);
   const cache = planBuild({
     projectRoot, buildRel, stem, forceRebuild, reuseSdk, onLog,
     sources: files, objects: objs,
@@ -567,6 +569,7 @@ void __wrap_clock_init(uint32_t clock)
     signature: {
       core: profile.id, opts, gcc: toolchain.gccExe, sourceDiscovery,
       projectClock, deviceLib, files, linkerScriptPath,
+      mappedWithoutReuse: !reuseSdk && relativeDebugPaths ? true : undefined,
     },
   });
   const { dirtyFlags, skipLink } = cache;
@@ -604,7 +607,7 @@ void __wrap_clock_init(uint32_t clock)
 
           const res = await spawnAsync(
             toolchain.gccExe,
-            [...opts, ...(reuseSdk ? ['-fdebug-prefix-map=' + path.resolve(projectRoot) + '=.'] : []), '-MMD', '-MP', '-MF', depFile, '-c', srcFile, '-o', objFile],
+            [...opts, ...(relativeDebugPaths ? ['-fdebug-prefix-map=' + path.resolve(projectRoot) + '=.'] : []), '-MMD', '-MP', '-MF', depFile, '-c', srcFile, '-o', objFile],
             {
               cwd: projectRoot,
               env,

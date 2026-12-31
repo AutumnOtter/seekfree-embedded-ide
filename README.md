@@ -5,7 +5,7 @@
 
 面向逐飞开源库打造的**极简、免系统环境变量** VS Code 嵌入式开发插件，支持编译、下载、CYT 系列调试配置和 AURIX 调试 ELF 构建。
 
-## 0.5.6 体验版
+## 0.5.7 体验版
 
 支持逐飞 **TC387、TC264、CYT4BB7、CYT2BL3** 工程的 GCC 编译。保留插件 ID、F7 和 F8。旧版教程中的路径仅为示例，无需迁移现有工具或修改系统 PATH。
 
@@ -20,6 +20,14 @@
 - 点击侧边栏「更多工具 → 代码补全」可检查当前配置是否启用了 C/C++、例程是否是工作区根目录，以及编译数据库是否与目标核匹配。该检查只读，不会切换配置或修改设置。「数据库已匹配」只表示配置路径正确，实际索引进度请查看 C/C++ 输出。
 - 编译时生成 `compile_commands.json`。双核模式额外生成 `build-gcc/dual/compile_commands.json`，共用文件优先 CM7_0，独有文件使用各自的宏。编辑器的 includePath 会跳过不存在的可选目录，目录补齐后按 F7 自动纳入。GCC 和编译数据库仍保留完整参数。启用自动同步时仅创建或更新同名的单一 Seekfree 配置，跳过自定义名称、多配置或带注释的文件。使用 C/C++ 扩展时，建议直接打开例程根目录，或分别将各例程添加为工作区文件夹。
 - 本版验证范围为源码构建、链接、HEX 检查和 VS Code 命令。**未在实板上验证下载、上电启动、外设或调试。** F8 会写入硬件。首次使用前请核对芯片、例程、供电和引导，断开电机动力。
+
+### 离线调试自检
+
+在「更多工具 → 调试自检」检查本地 ELF，不用接开发板。先在 CYT 工程按 F7，或在 AURIX 工程选择「生成调试 ELF」。
+
+- CYT 在本地 GDB 中按源码路径解析 `main` 断点。双核工程逐核报告，TC264 和 TC387 通过 TriCore 工具将 `core0_main` 地址反查到源码行。不启动下载器、不执行固件，也不执行 `launch.json` 中的指令。
+- 自检会提示缺失的 ELF、比 ELF 更新的入口文件和未完成的插件构建。它不判断所有依赖是否最新，也不验证芯片中运行的固件、探针连接和实板断点。
+- 在 Windows 的中文工程目录中，CYT 调试会临时复制 ELF 到英文路径并映射回原源码。只调整本次 GDB 会话，原来的 HEX、OpenOCD 工作目录和系统 PATH 保持不变。正常会话结束时清理副本。若扩展存储目录和临时目录均不含可用的纯英文路径，插件会提示更换工程路径。
 
 ### CYT 调试
 
@@ -39,7 +47,7 @@
 
 ### 逐飞例程验证
 
-下表汇总 0.4.0 至 0.5.6 的本机测试。各版本的具体范围见 [验证记录](VALIDATION.md)。
+下表汇总 0.4.0 至 0.5.7 的本机测试。各版本的具体范围见 [验证记录](VALIDATION.md)。
 
 | 目标 | 本机测试例程 | 输出路径 |
 | --- | --- | --- |
@@ -101,7 +109,7 @@ CYT2BL3 使用随例程提供的 `iar/project_config/cyt2bl3.ewp` 选择库源�
 
 1. **拉取并安装插件**
    - 将仓库克隆到一个干净的便携目录（例如 `D:\Seekfree_Tools\seekfree-embedded-ide`，或询问我希望存放的路径）。
-   - 在仓库根目录执行 `node scripts/package-vsix.cjs` 打包生成 `.vsix`（零 npm 依赖，只需本机有 Node.js），再执行 `code --install-extension seekfree-cyt4bb7-ide-0.5.6.vsix --force` 安装到 VS Code，并用 `code --list-extensions --show-versions` 确认安装成功。
+   - 在仓库根目录执行 `node scripts/package-vsix.cjs` 打包生成 `.vsix`（零 npm 依赖，只需本机有 Node.js），再执行 `code --install-extension seekfree-cyt4bb7-ide-0.5.7.vsix --force` 安装到 VS Code，并用 `code --list-extensions --show-versions` 确认安装成功。
 
 2. **配置对应芯片的工具链（免系统环境变量）**
    - **如果我要开发 CYT2BL3**，需要包含 ARM GCC、GDB 和英飞凌 OpenOCD（带 target/traveo2_be_4m.cfg）的 ArmTools，工程保留逐飞原有的 iar 与 libraries 目录。无需 CYT4BB7 的引导文件。
@@ -141,13 +149,13 @@ CYT2BL3 使用随例程提供的 `iar/project_config/cyt2bl3.ewp` 选择库源�
   - 图形界面：左侧「扩展 (Extensions)」面板右上角 `...` → **从 VSIX 安装 (Install from VSIX...)** → 选中 `.vsix` 文件；
   - 或命令行执行：
     ```powershell
-    code --install-extension seekfree-cyt4bb7-ide-0.5.6.vsix --force
+    code --install-extension seekfree-cyt4bb7-ide-0.5.7.vsix --force
     ```
 - **方式 B（从源码一键打包安装，零 npm 依赖）**：
   克隆仓库后双击 `install-to-vscode.bat`，或在终端执行：
   ```powershell
   node scripts/package-vsix.cjs
-  code --install-extension seekfree-cyt4bb7-ide-0.5.6.vsix --force
+  code --install-extension seekfree-cyt4bb7-ide-0.5.7.vsix --force
   ```
 安装完成后在 VS Code 中执行 `Ctrl+Shift+P` → `Reload Window`。
 

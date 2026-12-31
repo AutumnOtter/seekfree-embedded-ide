@@ -2,6 +2,7 @@
 
 const vscode = require('vscode');
 const path = require('path');
+const os = require('os');
 const {
   LAST_TOOLCHAIN_KEY,
   inspectToolchainRoot,
@@ -26,6 +27,8 @@ const { explain } = require('./diagnostics');
 const { miniWigglerReport } = require('./aurixDebug');
 const { generateDebugConfigs } = require('./debug');
 const { resolveSeekfreeDebug } = require('./debugSession');
+const { createSymbolStore } = require('./debugSymbols');
+const { checkDebugSymbols } = require('./debugCheck');
 const {
   resolveAurixToolchain,
   inspectAurixRoot,
@@ -513,11 +516,15 @@ function activate(context) {
     return selected;
   }
 
+  const symbols = createSymbolStore([context.storageUri?.fsPath, context.globalStorageUri.fsPath, os.tmpdir()]);
+  context.subscriptions.push(symbols,
+    vscode.debug.onDidStartDebugSession((session) => symbols.started(session.configuration.executable)),
+    vscode.debug.onDidTerminateDebugSession((session) => symbols.release(session.configuration.executable)));
   const debugProvider = {
     async resolveDebugConfiguration(folder, config, token) {
       try {
         return await resolveSeekfreeDebug({
-          root: folder?.uri.fsPath, config, token,
+          root: folder?.uri.fsPath, config, token, symbols,
           state: () => { refreshState(); return state(); },
           build: () => vscode.commands.executeCommand('seekfree.build'),
         });
@@ -533,6 +540,35 @@ function activate(context) {
   context.subscriptions.push(
     vscode.commands.registerCommand('seekfree.goToProjectFunction', goToProjectFunction),
     vscode.commands.registerCommand('seekfree.refresh', refreshProjects),
+    vscode.commands.registerCommand('seekfree.debugCheck', async () => {
+      refreshState();
+      const target = state();
+      if (!target.root) return vscode.window.showWarningMessage('请先选择逐飞例程。');
+      if (!target.tool) return vscode.window.showWarningMessage('请先在「更多工具」中选择工具目录。');
+      if (isBusy) return vscode.window.showInformationMessage('请等当前任务结束后再检查调试符号。');
+      isBusy = true;
+      try {
+        const results = await vscode.window.withProgress({
+          location: vscode.ProgressLocation.Window, title: '检查 ' + target.chip + ' 调试符号',
+        }, () => checkDebugSymbols(target, symbols));
+        const lines = ['[离线调试自检] ' + target.chip + ' · ' + target.root];
+        for (const row of results) {
+          if (row.error) {
+            lines.push('[未通过] ' + row.label + ' · ' + row.error);
+          } else {
+            lines.push('[通过] ' + row.label + ' · ' + row.entry + ' @ ' + row.address,
+              '  ' + row.file + ':' + row.line, '  ' + row.elf);
+          }
+        }
+        if (results.some((row) => row.charsetWarning)) lines.push('GDB 报告字符集转换警告，请核对中文符号显示。');
+        lines.push('只检查本地 ELF 和入口位置，未连接开发板或验证板上固件。');
+        output.appendLine(lines.join('\n'));
+        output.show(true);
+        return results;
+      } finally {
+        isBusy = false;
+      }
+    }),
     vscode.commands.registerCommand('seekfree.completionStatus', () => {
       refreshState();
       if (!activeProjectRoot) return vscode.window.showWarningMessage('请先选择逐飞例程。');

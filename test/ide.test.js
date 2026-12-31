@@ -491,3 +491,75 @@ test('F5 validates the project, selected core and build, Attach never compiles',
   cfg.dapSerial = 'newProbe';
   await assert.rejects(run(), /重新/);
 });
+
+test('Windows GDB maps non-ASCII symbols without changing the HEX, project or other sessions', (t) => {
+  const { needsSymbolCopy, createSymbolStore } = require('../src/debugSymbols');
+  assert(!needsSymbolCopy('C:/test project', 'win32'));
+  assert(!needsSymbolCopy('/home/开发', 'linux'));
+  assert(needsSymbolCopy('D:/逐飞/例程 1', 'win32'));
+  const { root, write } = fixture(t);
+  const project = path.join(root, '相机 例程');
+  const elf = write('相机 例程/build-gcc-cm4/cyt2bl3_cm4.elf', 'old image');
+  const file = write('相机 例程/build-gcc-cm4/cyt2bl3_cm4.hex', 'keep me');
+  const store = createSymbolStore([project, path.join(root, 'Symbols Here')]);
+  t.after(() => store.dispose());
+  const original = { request: 'launch', cwd: project, executable: elf,
+    preLaunchCommands: ['set print pretty on'], overrideLaunchCommands: ['monitor halt'] };
+  const first = store.prepare(original, project, elf);
+  fs.writeFileSync(elf, 'new image');
+  const next = store.prepare({ request: 'attach' }, project, elf);
+  assert.notEqual(first.executable, next.executable);
+  assert.match(first.executable, /^[\x20-\x7e]+$/);
+  assert.equal(fs.readFileSync(first.executable, 'utf8'), 'old image');
+  assert.equal(fs.readFileSync(next.executable, 'utf8'), 'new image');
+  assert.equal(first.cwd, original.cwd);
+  assert.deepEqual(first.overrideLaunchCommands, original.overrideLaunchCommands);
+  assert.deepEqual(original.preLaunchCommands, ['set print pretty on']);
+  assert.match(first.preLaunchCommands[0], /^-environment-cd "/);
+  assert.match(next.preAttachCommands[1], /substitute-path \. ".*相机 例程"$/);
+  assert.equal(first.preLaunchCommands[2], 'set print pretty on');
+  assert.equal(next.preLaunchCommands, undefined);
+  store.started(first.executable);
+  store.release(elf);
+  store.release(first.executable);
+  store.release(first.executable);
+  assert(!fs.existsSync(path.dirname(first.executable)));
+  assert(fs.existsSync(next.executable));
+  store.dispose();
+  assert(!fs.existsSync(next.executable));
+  assert.equal(fs.readFileSync(elf, 'utf8'), 'new image');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'keep me');
+  assert.throws(() => createSymbolStore([project]).prepare(original, project, elf), /英文/);
+  assert.throws(() => store.prepare(original, project + '\n', elf), /字符/);
+  assert.throws(() => store.prepare(original, project, elf + '.missing'), /ENOENT/);
+  assert.deepEqual(fs.readdirSync(path.join(root, 'Symbols Here')), []);
+});
+
+test('offline MI check rejects failed loads, unresolved breakpoints and unrelated records', () => {
+  const { parseBreakpoint } = require('../src/debugCheck');
+  const match = '4^done,bkpt={number="1",addr="0x10080102",func="main",line="73"}\r\n';
+  assert.deepEqual(parseBreakpoint(match, 4), { address: '0x10080102', line: 73, charsetWarning: false });
+  assert(parseBreakpoint('warning: could not convert main to UTF-32\n' + match, 4).charsetWarning);
+  assert.throws(() => parseBreakpoint('2^error,msg="bad filename"\n' + match, 4), /bad filename/);
+  assert.throws(() => parseBreakpoint(match, 3), /未返回/);
+  assert.throws(() => parseBreakpoint(match.replace('0x10080102', '<PENDING>'), 4), /未返回/);
+});
+
+test('offline symbol check separates missing and out-of-date outputs without invoking a debugger', async (t) => {
+  const { checkDebugSymbols } = require('../src/debugCheck');
+  const { root, write } = fixture(t);
+  const elf = write('build-gcc/cyt4bb7_cm7_0.elf', 'out of date');
+  fs.utimesSync(elf, 1, 1);
+  write('user/main_cm7_0.c');
+  const rows = await checkDebugSymbols({ root, chip: 'CYT4BB7', family: 'cyt4bb7', tool: {}, cfg: { targetCore: 'dual' } });
+  assert.match(rows[0].error, /入口源码比 ELF 新/);
+  assert.match(rows[1].error, /F7/);
+  const options = { root, chip: 'CYT4BB7', family: 'cyt4bb7', tool: {}, cfg: { targetCore: 'cm7_0' } };
+  write('build-gcc/cyt4bb7_cm7_0.elf', 'new image');
+  for (const marker of ['{"pending":[1]}', '{"outputs":[[9,0]]}', '{']) {
+    write('build-gcc/.build_sig', marker);
+    assert.match((await checkDebugSymbols(options))[0].error, /构建未完成或 ELF 已被替换/);
+  }
+  const [tc] = await checkDebugSymbols({ root, chip: 'TC387', family: 'aurix', tool: {}, cfg: {} });
+  assert.match(tc.error, /生成调试 ELF/);
+});

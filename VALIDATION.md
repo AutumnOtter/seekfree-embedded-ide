@@ -1,3 +1,22 @@
+# Seekfree Embedded IDE 0.5.7 验证记录
+
+2027-01-01 · Windows · VS Code 隔离扩展宿主 · Cortex-Debug 1.12.1
+
+- Node 测试 29 项通过。覆盖独立会话的 ELF 副本、清理、GDB/MI 错误，以及入口更新、产物被替换或构建中断时的提示。解包 VSIX，核对全部插件 JS、清单和 README 与工作区一致。
+- 用解包插件复测了 TC264 GPIO、TC387 GPIO / UART、CYT2BL3 摄像头、CYT4BB7 双核 IPC 五个例程，另在含中文和空格的目录中复测四款芯片。各例程的构建、侧栏入口和离线自检均通过。再次构建时均跳过了编译和链接。另在关闭 SDK 缓存复用时验证了 CYT 三个核的重新编译和增量编译。
+- 复现了 Windows Arm GDB 通过 MI 直接加载中文绝对路径 ELF 失败的问题。修复后，在中文工程目录下，CM4 的 `main` 定位到第 81 行，CM7_0 和 CM7_1 分别定位到各自源文件的第 79 行。TriCore 工具将 TC264 / TC387 的 `core0_main` 映射到第 71 / 73 行。行号对应本次例程。
+- 在真实 VS Code 和 Cortex-Debug 中测试 CM4、CM7_0、CM7_1 的 Launch 和 Attach 共六次。用本机回环模拟已暂停的内核，核对断点已验证、指令地址、栈帧源码完整路径及行号。会话关闭后未发现残留的符号副本。
+- 未连接探针、操作实板、执行固件、烧录或复位。未验证设备连接、板上断点、OpenOCD 写入流程或 winIDEA 工作区。单独使用 GDB 的 `info line` 时曾出现 CP1252 到 UTF-32 转换警告，中文变量名显示仍需另测。
+- VSIX 的 SHA-256 为 `338f24155db61ca1a533636b851b9cf8e35c7b47d3b6d3d88cf6b11c1b9acc30`。
+
+### 复测模拟调试
+
+用独立的 VS Code 用户目录和例程副本。工作区包含上述四款芯片的中文路径工程，各自作为根文件夹，`seekfree.targetCore` 设为 `dual`。使用独立测试工具目录，保留真实编译工具、GDB 和脚本，在该测试目录中以内容恰好为 `OFFLINE TEST ONLY` 的纯文本文件占位 OpenOCD。不要覆盖已安装的工具。
+
+先用 `--extensionTestsPath` 指向 `test/vscode.cjs` 运行构建与自检，再加载 Cortex-Debug 及其依赖，指向 `test/debug-resolve.cjs` 运行模拟调试。测试会在启动硬件适配器前拦截真实配置，仅放行连到 `127.0.0.1` 随机端口的模拟会话。模拟器仅提供断点和栈帧检查所需的寄存器与内存应答。
+
+---
+
 # Seekfree Embedded IDE 0.5.6 验证记录
 
 2027-01-01 · Windows · VS Code 隔离扩展宿主

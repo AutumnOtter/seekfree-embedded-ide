@@ -41,6 +41,7 @@ function checkDashboard(root, family, chip, result) {
   }
   const tools = rows.find((row) => row.id === 'settings-gear').children();
   assert(tools.some((row) => row.command.command === 'seekfree.check'));
+  assert(tools.some((row) => row.command.command === 'seekfree.debugCheck'));
   assert.equal(tools.some((row) => row.command.command === 'seekfree.winIDEA'), family === 'aurix');
   const error = dashboardRows({ ...current, tool: null }, () => ({
     status: '编译失败', icon: 'error', problems: [{ file: root, line: 0, col: 0, message: 'test', severity: 'error' }],
@@ -103,7 +104,9 @@ exports.run = async () => {
         'tricore-elf-' + name + '.exe'), args, { encoding: 'utf8', windowsHide: true, maxBuffer: 20000000 });
       const entryPoint = tool('nm', [debug.elfPath]).match(/^([\da-f]+) T core0_main\s*$/im);
       assert(entryPoint, '找不到 core0_main ' + root);
-      const line = tool('addr2line', ['-e', debug.elfPath, entryPoint[1]]).trim();
+      const addr = execFileSync(path.join(path.dirname(unit.arguments[0]), 'tricore-elf-addr2line.exe'),
+        ['-e', debug.elfPath, entryPoint[1]], { windowsHide: true });
+      const line = require('../src/diagnostics').decode(addr).text.trim();
       assert.match(line, /:[1-9]\d*$/);
       assert.equal(path.relative(source, path.resolve(root, line.replace(/:\d+$/, ''))), '', line);
       const again = await exec('aurixDebugBuild');
@@ -114,6 +117,7 @@ exports.run = async () => {
     if (family !== 'aurix') {
       const { generateDebugConfigs } = require('../src/debug');
       const { resolveSeekfreeDebug } = require('../src/debugSession');
+      const symbols = require('../src/debugSymbols').createSymbolStore();
       const { inspectToolchainRoot } = require('../src/toolchain');
       const tool = inspectToolchainRoot(vscode.workspace.getConfiguration('seekfree').get('toolchainRoot'), family);
       const { profiles } = generateDebugConfigs({ projectRoot: root, toolchain: tool, core });
@@ -121,19 +125,26 @@ exports.run = async () => {
       for (const profile of profiles) {
         const state = () => ({ root, chip: target, cfg: { targetCore: core }, tool });
         const config = await resolveSeekfreeDebug({
-          config: profile.configs[0], root, state, build: () => exec('build'),
+          config: profile.configs[0], root, state, symbols, build: () => exec('build'),
         });
         assert(config && config.request === 'launch');
         const attach = await resolveSeekfreeDebug({
-          config: profile.configs[1], root, state, build: () => assert.fail('Attach should never build'),
+          config: profile.configs[1], root, state, symbols, build: () => assert.fail('Attach should never build'),
         });
         assert.equal(attach.request, 'attach');
-        // Read symbols offline. Never start an adapter or send monitor commands.
-        const line = execFileSync(tool.gdbExe, ['-nx', '-batch', '-iex', 'set auto-load off',
-          '-ex', 'info line main', path.join(root, profile.elfRel)],
-        { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-        assert(line.includes('user/main_' + profile.core + '.c'), line);
+        symbols.release(config.executable);
+        symbols.release(attach.executable);
       }
+      symbols.dispose();
+    }
+    const reportRows = await exec('debugCheck');
+    assert.equal(reportRows?.length, parts(result).length);
+    for (const row of reportRows) {
+      assert(!row.error, target + ' ' + row.error);
+      assert.match(row.address, /^0x[0-9a-f]+$/i);
+      assert(row.line > 0 && fs.existsSync(row.file), row.file);
+      const expected = family === 'aurix' ? 'cpu0_main.c' : 'main_' + row.label.toLowerCase() + '.c';
+      assert.equal(path.basename(row.file), expected);
     }
     seen.add(target);
     console.log('PASS', target, path.basename(root));
